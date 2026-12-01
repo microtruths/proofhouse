@@ -119,7 +119,8 @@ cannot be gated.
    of its own, so a subfolder of an existing repository would get a nested
    one. Then `blocks add` for each data block you will declare.
 2. `explore` for every exploratory run. Per campaign is acceptable; per fit is
-   stricter. Pick one and say which in the project's notes.
+   stricter. Pick one and say which in the project's notes. Each call counts
+   as one trial on its universe, including several logged at one commit.
 3. Pin the artifact. `signal.implementation` on the entry carries the path
    and the sha256 of the file that will run. The runner refuses any other
    file, or that file edited.

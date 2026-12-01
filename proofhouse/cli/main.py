@@ -278,6 +278,10 @@ def explore(universe, blocks_touched, stats_scored, kind, outcome):
 
     Under 5 seconds. Only --universe is required. Auto-captures code
     context from the current directory.
+
+    Each call is one trial on that universe, however many are logged at
+    the same commit. Log per campaign when per fit would be too strict,
+    and say which in the project's notes.
     """
     root = _get_root()
     _ensure_dirs(root)

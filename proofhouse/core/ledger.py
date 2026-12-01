@@ -54,6 +54,10 @@ _EXCLUDED_KINDS = frozenset({
     "maintenance", "overlap_declaration", "screen", "subperiod",
 })
 
+# Rows of this kind are logged by `proofhouse explore` and are never
+# de-duplicated when trials are counted (D-16).
+_EXPLORE_KIND = "explore"
+
 
 class Ledger:
     """Append-only multiple-testing ledger with per-universe trial counting.
@@ -434,7 +438,11 @@ class Ledger:
     def count_trials(self, universe):
         """Count unique, non-maintenance trials for a universe.
 
-        Dedup by (code_hash, data_hash, universe) per rule 7e.
+        Dedup by (code_hash, data_hash, universe) per rule 7e, except for
+        explore rows, which each count as one trial (D-16). An explore row
+        carries the git HEAD and the word 'manual', which do not identify
+        what was run, so two of them sharing both says nothing about
+        whether they were the same run.
         Maintenance rows excluded per rule 7g.
         Overlapping universes (declared via declare_overlap) share counts.
 
@@ -466,11 +474,15 @@ class Ledger:
             if row.get("kind") in _EXCLUDED_KINDS:
                 continue
 
-            # 7e: dedup by (code_hash, data_hash, universe)
-            key = (row.get("code_hash"), row.get("data_hash"), row_universe)
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
+            # 7e: dedup by (code_hash, data_hash, universe). Explore rows
+            # are never duplicates of anything and never make another row
+            # one (D-16).
+            if row.get("kind") != _EXPLORE_KIND:
+                key = (row.get("code_hash"), row.get("data_hash"),
+                       row_universe)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
 
             count += 1
 
@@ -517,16 +529,23 @@ class Ledger:
             if row.get("kind") in _EXCLUDED_KINDS:
                 continue
 
-            key = (row.get("code_hash"), row.get("data_hash"), row_universe)
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-
             # Stage-1 rows are excluded from stage-2 correction.
             # Legacy rows (stage=None) are INCLUDED (conservative).
+            # This check comes before the duplicate check: a stage-1 row
+            # that is not counted must not mark its hashes as seen, or a
+            # later stage-2 row sharing them would be dropped as the
+            # duplicate of a row that never counted.
             row_stage = row.get("stage")
             if row_stage == 1:
                 continue
+
+            # Explore rows each count as one trial (D-16); see count_trials.
+            if row.get("kind") != _EXPLORE_KIND:
+                key = (row.get("code_hash"), row.get("data_hash"),
+                       row_universe)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
 
             count += 1
 

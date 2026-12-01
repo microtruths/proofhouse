@@ -57,6 +57,9 @@ Not for it: poking at data to get a feel for it. That's what `explore` is — it
 run in under five seconds and gets out of the way. Exploration is fine and should stay
 cheap. It just has to be *counted*, because exploration nobody counts is how the trial
 number quietly goes wrong, and every threshold here is derived from the trial number.
+Each `explore` call is one trial. What one call stands for is yours to choose: a single
+fit, or a whole campaign of them. The tool counts the calls and cannot count what you
+did not log.
 
 ### What it can't do
 
@@ -663,7 +666,7 @@ the synthetic one.
 # Run all tests
 python -m pytest tests/ -v
 
-# 789 tests. The Phase 0 core:
+# 798 tests. The Phase 0 core:
 #   C-1…C-5:  Canonical serialization (byte-stability)
 #   H-1…H-4:  Hash chain (construction + tamper detection)
 #   B-1…B-9:  Block registry (consumption, seams, promotion, and the

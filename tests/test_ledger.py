@@ -37,12 +37,14 @@ class TestLedger:
         """
         ledger = self._make_ledger()
 
+        # Eval rows, which carry real hashes. Explore rows are never
+        # de-duplicated (D-16); see TestExploreRowsAlwaysCount.
         ledger.append_row(code_hash="cA", data_hash="dA", universe="uX",
-                          kind="explore", blocks_touched=[], stats_scored=[])
+                          kind="eval", blocks_touched=[], stats_scored=[])
         ledger.append_row(code_hash="cB", data_hash="dB", universe="uX",
-                          kind="explore", blocks_touched=[], stats_scored=[])
+                          kind="eval", blocks_touched=[], stats_scored=[])
         ledger.append_row(code_hash="cA", data_hash="dA", universe="uX",
-                          kind="explore", blocks_touched=[], stats_scored=[])
+                          kind="eval", blocks_touched=[], stats_scored=[])
 
         assert ledger.count_trials("uX") == 2
 
@@ -156,9 +158,9 @@ class TestLedger:
         ledger = self._make_ledger(tmpdir)
 
         ledger.append_row(code_hash="c1", data_hash="d1", universe="uX",
-                          kind="explore", blocks_touched=[], stats_scored=[])
+                          kind="eval", blocks_touched=[], stats_scored=[])
         ledger.append_row(code_hash="c1", data_hash="d1", universe="uX",
-                          kind="explore", blocks_touched=[], stats_scored=[])
+                          kind="eval", blocks_touched=[], stats_scored=[])
 
         # Count excludes duplicates
         assert ledger.count_trials("uX") == 1
@@ -424,3 +426,123 @@ class TestTheResultBindingFields:
             ledger.append_row(code_hash="c1", data_hash="d1", universe="u1",
                               kind="eval", blocks_touched=[], stats_scored=[],
                               source_eval_run_id="R-000001")
+
+
+class TestExploreRowsAlwaysCount:
+    """D-16: every logged exploration run is one trial.
+
+    `proofhouse explore` stamps a row with the git HEAD as its code hash and
+    the literal word 'manual' as its data hash. Neither identifies what was
+    run, so two exploration runs logged at one commit used to collapse into
+    one trial. The (code_hash, data_hash, universe) de-duplication stays for
+    every other kind, where it does real work: it is what stops a gate row
+    being counted on top of the eval it gated.
+    """
+
+    def _ledger(self):
+        return Ledger(os.path.join(tempfile.mkdtemp(), "ledger.jsonl"))
+
+    def _explore(self, ledger, universe="u", code="git:abc123"):
+        ledger.append_row(code_hash=code, data_hash="manual",
+                          universe=universe, kind="explore",
+                          blocks_touched=[], stats_scored=[])
+
+    def test_three_explore_runs_at_one_commit_are_three_trials(self):
+        ledger = self._ledger()
+        for _ in range(3):
+            self._explore(ledger)
+        assert ledger.count_trials("u") == 3
+        assert ledger.count_trials_stage2("u") == 3
+
+    def test_explore_runs_outside_a_git_repository_all_count(self):
+        """No repository means code_hash 'unknown' on every row."""
+        ledger = self._ledger()
+        for _ in range(4):
+            self._explore(ledger, code="unknown")
+        assert ledger.count_trials("u") == 4
+
+    def test_a_gate_row_still_shares_its_evals_trial(self):
+        """The de-duplication that matters is untouched."""
+        ledger = self._ledger()
+        ledger.append_row(code_hash="c1", data_hash="d1", universe="u",
+                          kind="eval", blocks_touched=[], stats_scored=[],
+                          stage=2)
+        ledger.append_row(code_hash="c1", data_hash="d1", universe="u",
+                          kind="gate", blocks_touched=[], stats_scored=[])
+        assert ledger.count_trials("u") == 1
+        assert ledger.count_trials_stage2("u") == 1
+
+    def test_an_explore_row_does_not_hide_a_later_row(self):
+        """An explore row and an eval row that happen to share both hashes
+        are two runs. The explore row must not enter the duplicate set."""
+        ledger = self._ledger()
+        self._explore(ledger, code="git:abc123")
+        ledger.append_row(code_hash="git:abc123", data_hash="manual",
+                          universe="u", kind="eval", blocks_touched=[],
+                          stats_scored=[])
+        assert ledger.count_trials("u") == 2
+
+    def test_explore_rows_count_across_declared_overlap(self):
+        ledger = self._ledger()
+        ledger.declare_overlap("uA", "uB")
+        self._explore(ledger, universe="uA")
+        self._explore(ledger, universe="uA")
+        self._explore(ledger, universe="uB")
+        assert ledger.count_trials("uA") == 3
+        assert ledger.count_trials("uB") == 3
+
+    def test_maintenance_rows_stay_out(self):
+        ledger = self._ledger()
+        self._explore(ledger)
+        ledger.append_row(code_hash="git:abc123", data_hash="manual",
+                          universe="u", kind="maintenance",
+                          blocks_touched=[], stats_scored=[])
+        assert ledger.count_trials("u") == 1
+
+
+class TestStage1RowDoesNotHideStage2Row:
+    """In the stage-2 count, a stage-1 row is left out. It used to be left
+    out only after its hashes had been noted as seen, so a later stage-2 row
+    with the same code and data was dropped as a duplicate of a row that
+    was itself not counted. The stage-2 count then read one too few."""
+
+    def _ledger(self):
+        return Ledger(os.path.join(tempfile.mkdtemp(), "ledger.jsonl"))
+
+    def test_stage2_row_after_a_stage1_row_with_the_same_hashes(self):
+        ledger = self._ledger()
+        ledger.append_row(code_hash="c1", data_hash="d1", universe="u",
+                          kind="eval", blocks_touched=[], stats_scored=[],
+                          stage=1)
+        ledger.append_row(code_hash="c1", data_hash="d1", universe="u",
+                          kind="eval", blocks_touched=[], stats_scored=[],
+                          stage=2)
+        assert ledger.count_trials_stage2("u") == 1
+        # The full count is unchanged: one (code, data, universe) triple.
+        assert ledger.count_trials("u") == 1
+
+    def test_two_stage2_rows_with_the_same_hashes_are_still_one(self):
+        ledger = self._ledger()
+        for _ in range(2):
+            ledger.append_row(code_hash="c1", data_hash="d1", universe="u",
+                              kind="eval", blocks_touched=[],
+                              stats_scored=[], stage=2)
+        assert ledger.count_trials_stage2("u") == 1
+
+
+class TestExploreCommandCountsEachCall:
+    """The command itself, as a user runs it: three calls, three trials."""
+
+    def test_three_calls_in_one_directory(self):
+        from click.testing import CliRunner
+
+        from proofhouse.cli.main import cli
+
+        runner = CliRunner()
+        with runner.isolated_filesystem():
+            counts = []
+            for _ in range(3):
+                result = runner.invoke(cli, ["explore", "-u", "demo"])
+                assert result.exit_code == 0, result.output
+                counts.append(result.output.strip().rsplit(" ", 1)[-1])
+            assert counts == ["1", "2", "3"]
