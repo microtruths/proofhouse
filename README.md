@@ -166,7 +166,7 @@ problem with the demo:
 | `run_eval.py` | `panel_ic = -0.0276`, p 0.58, `scoring: artifact` | The toy's one-day momentum has no edge in the synthetic series. The runner read the score function from the pinned artifact, consumed the V block, wrote a manifest that records both, and appended a ledger row carrying the result's digest. |
 | `gate` | **FAIL**, exit 1 | -0.0276 against `> 0.05`, no interpretation. |
 | `report` | `BOUND`, `scoring: PINNED`, and "sensitivity sweep missing" | The verdict was recomputed from the recorded result and agrees, and the statistic was computed by code under the artifact's pin. The entry declares two benchmarks and the demo runs neither, so the memo says a single-benchmark number is not yet a finding. |
-| `verify` | 0 errors, 1 warning | The block ended in February 2024 and the entry was registered in 2026, so the data existed at registration. That is a holdout, not an embargo, and the warning says the claim rests on attestation. |
+| `verify` | 0 errors, 1 warning | The block ended in February 2024 and the entry was registered in 2026, so the data existed at registration. That is a holdout, not an embargo, and the warning says the claim rests on attestation. The date is the one `register` stamped, not one from the entry file, so a demo run on any day gives the same single warning. |
 | `status` | block `available`, `consumed_by=['H-2026-DEMO']`; `PENDING=['power_check=FLAGGED']` | `available` means the block's data is complete, not that it is unspent; `consumed_by` is the spend. The filled power check still shows under PENDING with its flag because the entry file is immutable and the fill lives in `.proofhouse/fills/`. Both wordings are backlog item D-13. |
 
 Run `python run_eval.py` a second time and the runner refuses before spending
@@ -617,6 +617,9 @@ verifies clean at the chain level while being wrong:
 - a gate run against a version whose amendment was not yet filed
 - a locked document citing a catalog entry that was never written
 - a validation window that had already concluded when the entry was registered
+- an entry whose claimed date is more than a day away from the day it was
+  registered (retro-filed), or one stamped earlier than the entry before it
+  in the chain
 - a block labelled *untouched* sitting beside a list of things that touched it
 - an entry whose validation blocks something else already spent, so it can
   never be gated and will not find out until it tries
@@ -651,6 +654,30 @@ nothing. A **holdout** means the window had concluded, so "it was not examined"
 rests entirely on attestation. Both are legitimate; they are not equal
 evidence, and usually nothing in the record says which one you have.
 
+### Registration dates
+
+An entry carries two dates. `created_utc` is the date the entry claims, and
+the author may set it: retro-filing a record of work done earlier is
+allowed. `registered_utc` is the time the entry entered the registry.
+`register` stamps it, inside the hashed record, and refuses a file that sets
+it; leave it out of every entry file. When the file leaves `created_utc`
+empty, it gets the same instant. Every time check, holdout versus embargo
+included, reads `registered_utc`, so a claimed date cannot make data that
+already existed at registration look as if it came later. `verify` warns
+when the two dates are more than a day apart (**retro-filed**: information,
+not an accusation) and when an entry was stamped earlier than the entry
+before it in the chain (**out of order**: a wrong clock or a record built by
+hand). `amend` does not carry a parent's dates into a successor copied from
+the parent's stored file; a different `created_utc` in the successor is kept
+as its claim. `report` prints the stamp on its `registered :` line, and the
+claim beside it when they differ. A record from before schema version 3 has
+only `created_utc`, and its time checks read that.
+
+The stamp has a limit. Anyone with the code can still build a record by
+hand, with any date and a valid hash, and the chain cannot tell. The outside
+check on when an entry was registered is the date its file first entered
+version control, which is one reason to commit `.proofhouse/` as you go.
+
 The dangling-citation check is failure catalog #26 mechanized: a locked
 document cited catalog entry #26 for three weeks while the catalog ended at
 #25. Citations are checked in every prose field, not just `prior_art`, because
@@ -674,12 +701,21 @@ a bump, so every older record failed `verify` under rules it was never
 registered under — the bump is the repair, not a new rule.
 
 A v1 record is a **warning**: re-validated under v1, reported once, with
-whether the v2 rules would also pass it. Nothing is filled in on its behalf.
+whether the current rules would also pass it. Nothing is filled in on its behalf.
 The sidedness and FDR choices decide every p-value and cannot be reconstructed
 after the fact, so a v1 record stays a v1 record; a successor registered
 through `amend` is written at the current version and must declare them. A
 record from a version this build does not know is an **error**: it cannot be
 checked, which is not the same as clean.
+
+Version 3 (2026-12-01) adds `registered_utc`, the registration time the tool
+stamps itself (see [Registration dates](#registration-dates)). Before it, an
+earlier `created_utc` in the entry file was kept as written and every time
+check read it. A v1 or v2 record is held to its own rules, is not asked for
+the stamp, and gets one warning saying that version 3 added a field it
+cannot carry; its time checks read `created_utc`. A new registration is
+always written at the current version, whatever `schema_version` its file
+declares, and is held to the current rules.
 
 ## Fixtures
 
@@ -700,13 +736,13 @@ the synthetic one.
 # Run all tests
 python -m pytest tests/ -v
 
-# 798 tests. The Phase 0 core:
+# 855 tests. The Phase 0 core:
 #   C-1…C-5:  Canonical serialization (byte-stability)
 #   H-1…H-4:  Hash chain (construction + tamper detection)
 #   B-1…B-9:  Block registry (consumption, seams, promotion, and the
 #             segment/consumption agreement checks)
 #   L-1…L-5:  Ledger (dedup, maintenance, per-universe, overlap, write timing)
-#   V-1…V-17: Validation (all schema checks)
+#   V-1…V-18: Validation (all schema checks)
 #   S-1:      Structure (import direction enforcement)
 #   S-2:      No unwired public functions — the recurring defect is never a
 #             wrong component, it is an unconnected one
@@ -726,6 +762,8 @@ python -m pytest tests/ -v
 #     results that had run the full sweep
 #   - a power derivation assembled into the report and never printed
 #   - booleans accepted as numeric fill inputs, since int(True) is 1
+#   - an entry file's own earlier created_utc, accepted as the registration
+#     date, which hid a holdout behind a backdated claim
 ```
 
 ## License

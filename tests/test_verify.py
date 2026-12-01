@@ -223,7 +223,17 @@ class TestV3TemporalEmbargo:
 
     Found by running verify against the retro-filed v11 W6 entry: W6's test
     period ended 2026-06-30 and v11's original lock was 2026-07-23.
+
+    The check reads registered_utc, the registry's own stamp (D-15). The
+    clock is pinned to the day these entries claim, so each one is
+    registered on the date it claims and nothing here is retro-filed.
     """
+
+    @pytest.fixture(autouse=True)
+    def _clock(self, monkeypatch):
+        import proofhouse.core.registry as registry_module
+        monkeypatch.setattr(registry_module, "utc_now",
+                            lambda: "2026-07-22T00:00:00Z")
 
     def test_a_concluded_window_is_reported_as_a_holdout(self):
         root, registry = _project({

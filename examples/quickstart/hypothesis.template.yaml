@@ -8,9 +8,11 @@
 # gate on data the parent already spent. The README section "Changing an
 # entry after a verdict" walks through what happens if you try.
 
-schema_version: 2
+# No created_utc and no registered_utc. register stamps registered_utc
+# with the time the entry enters the registry and, since no other date is
+# claimed here, sets created_utc to the same instant.
+schema_version: 3
 id: H-2026-DEMO
-created_utc: "2026-10-11T00:00:00Z"
 status: registered
 depends_on: []
 
@@ -79,11 +81,11 @@ gate:
     The block is spent. A revised hypothesis validates on blocks that did
     not exist when this one was registered.
 
-# Required at schema version 2, no default. One-sided because polarity is a
+# Required since schema version 2, no default. One-sided because polarity is a
 # registered parameter: the direction was fixed before the data was read.
 p_value_sidedness: one-sided
 
-# Required at schema version 2, no default. BY controls the false discovery
+# Required since schema version 2, no default. BY controls the false discovery
 # rate under any dependence; the demo has one hypothesis, so the choice has
 # no effect here, but it still has to be made in writing.
 fdr_method: by

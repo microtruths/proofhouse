@@ -323,8 +323,11 @@ def explore(universe, blocks_touched, stats_scored, kind, outcome):
 def register(entry_file):
     """Register a hypothesis from a YAML file.
 
-    Runs V1–V14 + E1–E6 validation. Refuses loudly on any failure.
-    On success: hashes, chains, persists to the registry.
+    Runs V1–V18 + E1–E6 validation. Refuses loudly on any failure.
+    On success: stamps registered_utc with the current UTC time (and
+    created_utc too, if the file leaves it empty), writes the current
+    schema_version, then hashes, chains and persists to the registry. The
+    file must not set registered_utc; the tool stamps it.
     """
     root = _get_root()
     _ensure_dirs(root)
@@ -789,6 +792,9 @@ def report(entry_id):
 
     When the verdict's eval spent no validation block, the memo says so and
     lists any block that records a read by this entry.
+
+    The `registered :` line shows the date the tool stamped at registration,
+    and the date the entry claims beside it when the two differ.
     """
     from proofhouse.chain.hashing import content_hash
     from proofhouse.core.fill import compose_filled_entry
@@ -852,6 +858,11 @@ def verify(catalog):
     Also warns on a verdict whose eval spent no validation block, on one
     that re-measured data its own line of descent had already measured, and
     on the same data measured at stage 2 by unrelated entries.
+
+    Time checks read registered_utc (created_utc for records from before
+    schema version 3). Warns on a holdout, on a retro-filed entry whose
+    claimed and registered dates are more than a day apart, and on an entry
+    stamped earlier than the one before it in the chain.
     """
     from proofhouse.core.verify import (UNVERIFIABLE,
                                         catalog_citation_resolver, verify_all)
@@ -905,7 +916,13 @@ def verify(catalog):
 @click.option("--impact", required=True,
               help="What it changes about how the result may be read.")
 def amend(entry_id, amended_file, rationale, impact):
-    """File an amendment: record and successor entry, together or not at all."""
+    """File an amendment: record and successor entry, together or not at all.
+
+    The successor file may be a copy of the parent's stored file: a
+    created_utc or registered_utc identical to the parent's is dropped and
+    the successor gets its own stamp. A different created_utc is kept as the
+    successor's claim; any other registered_utc is refused.
+    """
     from proofhouse.core.amend import AmendmentRefused, file_amendment
 
     root = _get_root()

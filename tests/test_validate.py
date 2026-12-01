@@ -19,6 +19,8 @@ def _make_valid_entry():
         "schema_version": SCHEMA_VERSION,
         "id": "H-2026-001",
         "created_utc": "2026-08-20T14:03:11Z",
+        # Stamped by the registry before it validates (V-18, version 3).
+        "registered_utc": "2026-08-20T14:03:11Z",
         "status": "registered",
         "depends_on": [],
         "mechanism": {

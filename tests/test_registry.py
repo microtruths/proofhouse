@@ -420,6 +420,9 @@ class TestRevisionCountsTheLineage:
         copied["mechanism"]["expected_effect_size"] = "9.9"
         copied.pop("hash", None)
         copied.pop("prev", None)
+        # The tool stamps registered_utc and refuses one handed to it; a
+        # plain register of a copy must drop it (amend drops it itself).
+        copied.pop("registered_utc", None)
         from_copy = registry.register(copied)
 
         fresh = registry.register(self._entry("H-D2", ["B4"], "7.7",

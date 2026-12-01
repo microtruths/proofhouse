@@ -88,6 +88,9 @@ def make_entry_template():
     return {
         "schema_version": SCHEMA_VERSION,
         "id": None,
+        # The date the entry claims. Left empty, registration sets it to the
+        # registration time. registered_utc is not in the template: the tool
+        # stamps it at registration and refuses a file that supplies it.
         "created_utc": None,
         "status": "draft",
         "depends_on": [],

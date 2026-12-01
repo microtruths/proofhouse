@@ -26,12 +26,15 @@ returns a hard failure rather than a warning.
 """
 
 import os
+from datetime import date, datetime, timedelta, timezone
 
 from proofhouse.core.amend import check_amendment_ordering
 from proofhouse.core.lineage import is_measurement, same_data_rows
 from proofhouse.core.manifest import manifest_digest, result_digest
+from proofhouse.core.registry import registration_time
 from proofhouse.schema.validate import ValidationError, validate_entry
-from proofhouse.schema.versions import SCHEMA_VERSION, is_valid_version
+from proofhouse.schema.versions import (REGISTERED_UTC_SINCE, SCHEMA_VERSION,
+                                        is_valid_version)
 
 
 # A THIRD SEVERITY, AND WHY IT IS NOT A WARNING.
@@ -194,20 +197,39 @@ def _check_schema(entries, block_registry, findings):
         # predates a required field they will not, and the field cannot be
         # filled in after the fact — the record stays what it was registered
         # as, and a successor registered through `amend` declares the choice.
+        #
+        # registered_utc (V-18) is the exception. It is a stamp the tool
+        # writes at registration, so a record from before version 3 cannot
+        # carry it and nothing about the record is wrong for that. It is
+        # stated as what changed, and left out of what the current rules
+        # would refuse.
+        lacks_stamp = (version < REGISTERED_UTC_SINCE
+                       and not entry.get("registered_utc"))
         probe = dict(entry)
         probe["schema_version"] = SCHEMA_VERSION
         try:
             validate_entry(probe, block_registry=block_registry)
+            refused = []
         except ValidationError as exc:
+            refused = [e for e in exc.errors
+                       if not (lacks_stamp and e.startswith("V-18"))]
+        if refused:
             verdict = (
                 "The v{} rules would refuse it ({}), and those choices cannot "
                 "be made for a record after the fact — it stays a v{} "
                 "record.".format(
                     SCHEMA_VERSION,
-                    "; ".join(e.split(". ")[0] for e in exc.errors),
+                    "; ".join(e.split(". ")[0] for e in refused),
                     version))
         else:
             verdict = "It also satisfies the v{} rules.".format(SCHEMA_VERSION)
+        if lacks_stamp:
+            verdict = (
+                "Version {} added registered_utc, a registration date the "
+                "tool stamps itself, which earlier records do not carry; time "
+                "checks read this record's created_utc instead. Apart from "
+                "that field: {}{}".format(
+                    REGISTERED_UTC_SINCE, verdict[0].lower(), verdict[1:]))
         findings.append(Finding(
             "schema", "warning", where,
             "recorded under schema_version {} while the tool writes {}; "
@@ -426,11 +448,27 @@ def _check_temporal(entries, block_registry, findings):
     period ended 2026-06-30 and v11's original lock was 2026-07-23. The
     validation window had concluded three weeks before registration. That is
     invisible to a reader and to every other check in this file.
+
+    REGISTERED, NOT CLAIMED. The comparison reads registered_utc, the time
+    the tool stamped at registration, and falls back to created_utc only for
+    a record from before the stamp existed (schema version 1 or 2).
+    created_utc is the date the entry claims. Reading it here let a
+    backdated entry make a block that existed at registration look as if it
+    postdated it, and the warning did not appear (BACKLOG D-15).
+
+    Two more warnings, for records that carry the stamp:
+
+    * **Retro-filed** — the claimed date and the registration date are more
+      than a day apart. Retro-filing is allowed; the record should say so.
+    * **Out of order** — an entry was stamped earlier than the entry before
+      it in the chain. The tool stamps entries in the order they join the
+      chain, so this is a wrong clock or a record built by hand.
     """
+    _check_registration_dates(entries, findings)
     if block_registry is None:
         return
     for entry in entries:
-        created = str(entry.get("created_utc") or "")
+        created = registration_time(entry)
         if not created:
             continue
         for block_id in entry.get("validation_blocks") or []:
@@ -455,6 +493,66 @@ def _check_temporal(entries, block_registry, findings):
                     "data not yet existing. Weaker evidence, and nothing "
                     "else in the record says so.".format(
                         block_id, end_text, created[:10])))
+
+
+def _parse_utc(value):
+    """A UTC datetime from a stored date, or None if it cannot be read.
+
+    Accepts the tool's own `YYYY-MM-DDTHH:MM:SSZ`, a bare date, and the
+    datetime or date object YAML produces from an unquoted value.
+    """
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day,
+                        tzinfo=timezone.utc)
+    text = str(value or "").strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _check_registration_dates(entries, findings):
+    """The retro-filed and out-of-order warnings. See _check_temporal.
+
+    Only entries that carry registered_utc take part. An older record has
+    nothing but its claim, and a warning about a gap it cannot show would
+    be noise on every legacy registry.
+    """
+    previous = None         # (entry_id, text, parsed) of the last stamped entry
+    for entry in entries:
+        stamped_text = entry.get("registered_utc")
+        stamped = _parse_utc(stamped_text) if stamped_text else None
+        if stamped is None:
+            continue        # absent: legacy; malformed: V-18 reports it
+        where = entry.get("id", "?")
+
+        claimed = _parse_utc(entry.get("created_utc"))
+        if claimed is not None and abs(claimed - stamped) > timedelta(days=1):
+            gap = abs(claimed - stamped)
+            findings.append(Finding(
+                "temporal", "warning", where,
+                "retro-filed: the entry claims created_utc {}, {} day(s) {} "
+                "it was registered at {} (registered_utc). Retro-filing is "
+                "allowed; this says so on the record. Time checks use "
+                "registered_utc.".format(
+                    entry.get("created_utc"), gap.days,
+                    "before" if claimed < stamped else "after", stamped_text)))
+
+        if previous is not None and stamped < previous[2]:
+            findings.append(Finding(
+                "temporal", "warning", where,
+                "out of order: registered_utc {} is earlier than {}'s "
+                "registered_utc {}, which comes before this entry in the "
+                "chain. The tool stamps entries in the order they join the "
+                "chain, so this points to a wrong clock or a record built by "
+                "hand.".format(stamped_text, previous[0], previous[1])))
+        previous = (where, stamped_text, stamped)
 
 
 def _check_references(entries, by_id, ledger, amendment_log, fill_log,

@@ -35,6 +35,9 @@ V-16: power_events requires a declared clustering unit — the icc is
       meaningless without knowing what it correlates within
 V-17: the feasibility block must be internally executable — a rebalance
       band smaller than the smallest possible trade is not a design
+V-18: registered_utc, stamped by the tool at registration, must be present
+      and well formed. Defines schema version 3; a record carrying a valid
+      earlier version is not asked for it (schema/versions.py)
 """
 
 import math
@@ -48,6 +51,7 @@ from proofhouse.schema.models import (
     is_benchmark_term,
 )
 from proofhouse.schema.versions import (
+    REGISTERED_UTC_SINCE,
     SIDEDNESS_AND_FDR_SINCE,
     check_version,
     is_valid_version,
@@ -461,6 +465,30 @@ def validate_entry(entry, block_registry=None, existing_entries=None):
                         top_sleeve, held, position, min_order, implied, band)
                 )
 
+    # V-18: registered_utc, the time the entry entered the registry.
+    #
+    # Stamped by Registry.register, never read from the entry file, and
+    # inside the hash. created_utc is what the entry claims and may be
+    # earlier (retro-filing is allowed); time checks read this field so a
+    # claimed date cannot move them. Schema version 3 and later: a record
+    # from before it was written by a tool that did not stamp it.
+    if is_valid_version(sv) and sv >= REGISTERED_UTC_SINCE:
+        stamped = entry.get("registered_utc")
+        if not stamped:
+            errors.append(
+                "V-18: registered_utc is missing. A version {} record carries "
+                "the time the tool stamped when it was registered; a record "
+                "without one was not written by `proofhouse register`.".format(
+                    sv)
+            )
+        elif not (isinstance(stamped, str)
+                  and _UTC_STAMP_PATTERN.match(stamped)):
+            errors.append(
+                "V-18: registered_utc must be a UTC time written "
+                "YYYY-MM-DDTHH:MM:SSZ, as the tool stamps it. Got: "
+                "{!r}".format(stamped)
+            )
+
     # --- E3: Diagnostics isolation (structural) ---
     # A4 requires that the verdict function structurally cannot read diagnostics.
     #
@@ -487,6 +515,9 @@ def validate_entry(entry, block_registry=None, existing_entries=None):
     if errors:
         raise ValidationError(errors)
 
+
+# The registration stamp's format, exactly as Registry.register writes it.
+_UTC_STAMP_PATTERN = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
 
 # Pattern for string ranges like "10..14" or "10-14" (with digits on both sides)
 _RANGE_PATTERN = re.compile(r'^\d+\.{2,3}\d+$|^\d+-\d+$')

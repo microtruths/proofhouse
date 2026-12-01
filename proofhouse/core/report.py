@@ -394,7 +394,11 @@ def build_report(entry, verdict, ledger=None, amendments=None, fills=None,
                 "results handed to build_report."),
         },
         "entry_id": entry.get("id"),
+        # created_utc is what the entry claims; registered_utc is when the
+        # tool stamped it into the registry. An entry from before schema
+        # version 3 has only the first.
         "created_utc": entry.get("created_utc"),
+        "registered_utc": entry.get("registered_utc"),
         "mechanism_class": (entry.get("mechanism") or {}).get("class"),
         "counterparty": (entry.get("mechanism") or {}).get("counterparty"),
         "claim": (entry.get("mechanism") or {}).get("claim"),
@@ -644,6 +648,23 @@ def _non_claims(entry, verdict, ancestors=None, benchmark=None):
     return claims
 
 
+def _registered_line(report):
+    """The date the entry entered the registry, and its claim if different.
+
+    A retro-filed entry claims an earlier date than the day it was
+    registered. Showing only the claim is how a backdated entry read as
+    older than it was; showing only the stamp would hide the claim.
+    """
+    stamped = report.get("registered_utc")
+    claimed = report.get("created_utc")
+    if not stamped:
+        return "registered : {}".format(claimed)
+    if claimed and str(claimed) != str(stamped):
+        return "registered : {}  (the entry claims {})".format(
+            stamped, claimed)
+    return "registered : {}".format(stamped)
+
+
 def render_text(report):
     """One renderer over the structure. Layout provisional; content is not."""
     out = []
@@ -652,7 +673,7 @@ def render_text(report):
     add("=" * 70)
     add("{}  —  {}".format(report["entry_id"], report["verdict"]))
     add("=" * 70)
-    add("registered : {}".format(report["created_utc"]))
+    add(_registered_line(report))
     add("mechanism  : {}".format(report["mechanism_class"]))
     add("universe   : {}".format(report["universe"]))
 

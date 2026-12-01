@@ -65,6 +65,13 @@ derives depends on the trial count.
   not a route to a verdict. The tool compares hashes, so changing one byte
   of a file gets past it; that is the limit of what the tool can see, not a
   route to use.
+- **The tool stamps the registration date.** `register` writes
+  `registered_utc` into the hashed record. Never put `registered_utc` in an
+  entry file: `register` refuses it. `created_utc` is the date the entry
+  claims; set it only to retro-file work done earlier, and `verify` will
+  note the gap as retro-filed. Time checks, the holdout warning included,
+  read `registered_utc`. Records from before schema version 3 have only
+  `created_utc`.
 - **The entry YAML is not the whole truth.** Facts are distributed, and some
   fields go stale by design. A filled `power_check` still reads
   `pending: true` on the entry file. Check the authoritative store:
@@ -155,7 +162,9 @@ this is the path to know cold.
 1. Copy the parent's YAML to a new file. Give it a new id and add
    `depends_on: [<parent id>]`. Make the change in that file. The file is the
    whole successor entry, not a diff; `amend` computes the diff and records
-   it.
+   it. A copied `created_utc` or `registered_utc` identical to the parent's
+   is not carried: the successor gets its own stamp. Set a different
+   `created_utc` only if the successor really claims a different date.
 2. Set `validation_blocks: []` unless you can name a block that did not exist
    when the change was made. `amend` refuses a successor that re-declares a
    block anyone has spent, and its message names the spender and this fix.

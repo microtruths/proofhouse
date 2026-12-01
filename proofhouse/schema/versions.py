@@ -14,23 +14,38 @@ HISTORY — what each version requires of a hypothesis entry.
       fdr_method and fdr_method_justification (V-14). Each decides what a
       p-value is and what survives a screen, so neither can be filled in for
       a record registered before the choice existed.
+  3   Adds registered_utc (V-18): the time the entry entered the registry,
+      stamped by the tool inside the hashed record. A file may not supply
+      it. created_utc stays and means the date the entry claims, which may
+      be earlier (retro-filing is allowed). Before version 3 the tool kept
+      an earlier created_utc from the file as written, and every time check
+      read it, so a backdated entry could hide that its validation data
+      already existed when it was registered.
 
 V-13 and V-14 were required from 2026-08-17 while SCHEMA_VERSION stayed at
 1, so every record from before that date was re-validated under rules it
 was never registered under, and `verify` failed on registries nobody had
 touched. The bump to 2 on 2026-10-11 is the repair. A record carrying 1 is
 held to the v1 rules and reported by `verify` as legacy, never as an error
-(core/verify.py, _check_schema). Every record this build writes carries 2.
+(core/verify.py, _check_schema). The bump to 3 on 2026-12-01 follows the
+same rule: a v1 or v2 record is read under its own rules, is not asked for
+registered_utc, and its time checks read created_utc instead. Every record
+this build writes carries 3.
 """
 
 # The current schema version. Incremented when the record shape changes.
 # All records written by this version of proofhouse will carry this value.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # The first version at which V-13 and V-14 apply. A record with a valid
 # version below this was registered before the fields existed and is not
 # asked for them. A missing or invalid version earns no such exemption.
 SIDEDNESS_AND_FDR_SINCE = 2
+
+# The first version that carries registered_utc. A record with a valid
+# version below this was written before the tool stamped it and is not
+# asked for it; its time checks fall back to created_utc.
+REGISTERED_UTC_SINCE = 3
 
 
 def is_valid_version(record_version):

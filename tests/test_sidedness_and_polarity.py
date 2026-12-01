@@ -91,6 +91,8 @@ class TestV13Sidedness(unittest.TestCase):
     def _validate(self, entry):
         from proofhouse.schema.validate import validate_entry
 
+        # As the registry validates it: with the stamp it writes first.
+        entry.setdefault("registered_utc", "2026-08-20T14:03:11Z")
         validate_entry(entry)
 
     def test_one_sided_accepted(self):

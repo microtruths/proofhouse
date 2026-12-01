@@ -226,7 +226,19 @@ class TestTheHoldoutFinding:
     W6 was a holdout resting on attestation, not an embargo resting on the
     data not yet existing. W8 (Sep-Oct 2026) was a genuine embargo. Nothing
     in v11's own documents distinguishes them.
+
+    The time check reads registered_utc, the registry's stamp (D-15), so the
+    clock is pinned to the fixture's own created_utc: these tests model the
+    entry entering the registry at its 2026-07 lock. Registered today, the
+    same entry is retro-filed, W8 has concluded too, and both blocks are
+    holdouts; tests/test_registered_utc.py covers that case.
     """
+
+    @pytest.fixture(autouse=True)
+    def _clock(self, monkeypatch):
+        import proofhouse.core.registry as registry_module
+        monkeypatch.setattr(registry_module, "utc_now",
+                            lambda: "2026-07-22T00:00:00Z")
 
     def _realistic_blocks(self):
         registry = BlockRegistry()

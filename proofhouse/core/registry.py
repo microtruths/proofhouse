@@ -22,6 +22,39 @@ from proofhouse.schema.validate import validate_entry, ValidationError
 from proofhouse.schema.versions import SCHEMA_VERSION
 
 
+def utc_now():
+    """The registration clock: the current UTC time, to the second.
+
+    The one place the registry reads the time. Tests pin it by patching
+    `proofhouse.core.registry.utc_now`. Entry hashes include the stamp, so
+    anything that needs a stable hash must pin this clock.
+    """
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def registration_time(entry):
+    """When an entry entered the registry, as text.
+
+    registered_utc for a record that carries it (schema version 3 and
+    later), created_utc for an older record, which is the best date it has.
+    Every "when was this registered" question reads this, never created_utc
+    directly: created_utc is what the entry claims, and a claim cannot move
+    a time check.
+    """
+    return str(entry.get("registered_utc") or entry.get("created_utc") or "")
+
+
+def supplied_stamp_refusal(value):
+    """The refusal for an entry file that sets registered_utc itself."""
+    return (
+        "registered_utc is set in the entry file ({!r}), but the tool stamps "
+        "this field itself when the entry is registered. Remove "
+        "registered_utc from the file and try again. To record that "
+        "the entry belongs to an earlier date, set created_utc; verify will "
+        "note the gap as retro-filed.".format(value)
+    )
+
+
 class Registry:
     """Append-only registry of hypothesis entries.
 
@@ -76,12 +109,11 @@ class Registry:
                 break
 
         if genesis is None:
-            # Fallback: if no genesis found, sort by created_utc
-            # (handles pre-chain records, shouldn't happen in practice)
-            entries = sorted(
-                all_entries.values(),
-                key=lambda e: e.get("created_utc", ""),
-            )
+            # Fallback: if no genesis found, sort by registration time
+            # (handles pre-chain records, shouldn't happen in practice).
+            # registered_utc where present: created_utc is a claim and may be
+            # earlier than the day the entry was registered.
+            entries = sorted(all_entries.values(), key=registration_time)
             self._chain = entries
             self._entries = {e["id"]: e for e in entries}
             return
@@ -183,30 +215,41 @@ class Registry:
         raises ValidationError with all errors collected.
 
         On success, the entry is:
-        1. Assigned a timestamp (created_utc)
+        1. Stamped with registered_utc, the registration time, and given
+           created_utc at the same instant if it claims no date of its own
         2. Assigned schema_version
         3. Content-hashed
         4. Chained (prev → last entry's hash)
         5. Written to disk as YAML
 
         Args:
-            entry: Dict with all required fields.
+            entry: Dict with all required fields. It must not carry
+                registered_utc: that is the tool's to stamp.
 
         Returns:
-            The registered entry (with hash, prev, created_utc filled).
+            The registered entry (with hash, prev, registered_utc and
+            created_utc filled).
 
         Raises:
-            ValidationError: If any check fails.
+            ValidationError: If any check fails, or the entry supplies its
+                own registered_utc.
             ValueError: If the entry ID already exists.
         """
         entry = copy.deepcopy(entry)
 
-        # Set metadata
+        # registered_utc is the tool's record of when the entry arrived. A
+        # value from the file would be a claim, and created_utc already
+        # carries the claim. An empty key is harmless and dropped.
+        supplied = entry.pop("registered_utc", None)
+        if supplied:
+            raise ValidationError([supplied_stamp_refusal(supplied)])
+
+        # Set metadata. A file's schema_version is overwritten, not read:
+        # every new registration is held to the current rules.
         entry["schema_version"] = SCHEMA_VERSION
+        entry["registered_utc"] = utc_now()
         if not entry.get("created_utc"):
-            entry["created_utc"] = datetime.now(timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            )
+            entry["created_utc"] = entry["registered_utc"]
         entry["status"] = "registered"
 
         # Check for duplicate ID

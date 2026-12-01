@@ -6,6 +6,10 @@ before that date was then re-validated under rules it was never registered
 under, and `verify` failed on a registry nobody had touched. The bump to 2 is
 the repair; these tests pin what the bump means.
 
+Version 3 (registered_utc, tests/test_registered_utc.py) follows the same
+rule, so these tests now run against a tool that writes 3; a v1 record is
+two versions behind and is still held to the v1 rules alone.
+
   - a v1 record missing the v2 fields is a legacy record, not an error
   - the legacy state is visible as a warning, never silent, and says
     whether the v2 rules would also pass the record
@@ -131,8 +135,8 @@ def _schema(findings, severity):
 
 class TestWhatTheToolWrites:
 
-    def test_the_tool_writes_version_2(self):
-        assert SCHEMA_VERSION == 2
+    def test_the_tool_writes_version_3(self):
+        assert SCHEMA_VERSION == 3
 
     def test_a_registration_is_written_at_the_current_version(self):
         """On disk, not only in the returned dict."""
@@ -141,7 +145,7 @@ class TestWhatTheToolWrites:
 
         assert stored["schema_version"] == SCHEMA_VERSION
         with open(os.path.join(registry_dir, "H-2026-001.yaml")) as fh:
-            assert yaml.safe_load(fh)["schema_version"] == 2
+            assert yaml.safe_load(fh)["schema_version"] == 3
 
     def test_claiming_version_1_does_not_dodge_v13_and_v14(self):
         """The registry stamps the current version before validating, so a
@@ -209,6 +213,9 @@ class TestLegacyRecordsUnderTheV2Tool:
             assert "v1 rules" in warning.message
             assert "V-13" in warning.message and "V-14" in warning.message
             assert "would refuse" in warning.message
+            # The stamp v3 added is stated, never listed as a refusal.
+            assert "V-18" not in warning.message
+            assert "Version 3 added registered_utc" in warning.message
 
     def test_a_v1_record_carrying_the_v2_fields_says_so(self):
         """The live research registry's case: every entry is v1 and every
@@ -224,7 +231,7 @@ class TestLegacyRecordsUnderTheV2Tool:
         assert _schema(findings, "error") == []
         warnings = _schema(findings, "warning")
         assert len(warnings) == 1
-        assert "also satisfies the v2 rules" in warnings[0].message
+        assert "also satisfies the v3 rules" in warnings[0].message
 
     def test_a_v1_record_is_still_held_to_the_v1_rules(self):
         """Legacy is not exempt. A v1 record with no gate.combination was
@@ -243,8 +250,11 @@ class TestLegacyRecordsUnderTheV2Tool:
         assert "V-13" not in errors[0].message     # v1 is not asked for it
 
     def test_a_current_record_gets_no_schema_finding(self):
+        entry = _v2_entry()
+        # Written to disk directly, so it needs the stamp `register` writes.
+        entry["registered_utc"] = entry["created_utc"]
         ok, findings = verify_all(
-            registry=Registry(_write_chained([_v2_entry()])),
+            registry=Registry(_write_chained([entry])),
             block_registry=BlockRegistry())
 
         assert ok, [str(f) for f in findings]

@@ -99,10 +99,23 @@ def diff_entries(before, after, _prefix=""):
     # amendment record itself. Including them was worse than noise — a
     # successor always differs in both, so the empty-diff guard could never
     # fire and a no-op amendment would sail through it.
-    ignored = {"hash", "prev", "status", "amendments", "id", "depends_on"}
+    #
+    # registered_utc: stamped by the tool at registration, so it differs
+    # between any two entries and is never the author's change.
+    # created_utc: the author's claim, and a change when the author supplied
+    # a new one. When the successor left it to the tool (absent before
+    # registration, equal to its own registered_utc after), the difference
+    # is the tool's stamp, not something the author changed.
+    ignored = {"hash", "prev", "status", "amendments", "id", "depends_on",
+               "registered_utc"}
+    after_claim = after.get("created_utc")
+    claim_was_stamped = (
+        not after_claim or after_claim == after.get("registered_utc"))
 
     for key in sorted(set(before) | set(after)):
         if not _prefix and key in ignored:
+            continue
+        if not _prefix and key == "created_utc" and claim_was_stamped:
             continue
         path = "{}.{}".format(_prefix, key) if _prefix else key
         old = before.get(key)
@@ -337,7 +350,9 @@ def file_amendment(registry, amendment_log, entry_id, amended_entry,
         amendment_log: AmendmentLog instance.
         entry_id: The entry being amended (the parent).
         amended_entry: The successor entry dict. Must carry its own new `id`
-            and list `entry_id` in `depends_on`.
+            and list `entry_id` in `depends_on`. A created_utc or
+            registered_utc identical to the parent's is dropped as copied;
+            the successor gets its own stamp.
         rationale: WHY. Required.
         impact: What this changes about the result's interpretation. Required.
         ledger_anchor: run_id of the last ledger row at filing time.
@@ -374,6 +389,14 @@ def file_amendment(registry, amendment_log, entry_id, amended_entry,
             "hypothesis.".format(successor_id, entry_id)
         )
 
+    # A successor is usually a copy of the parent's stored file, so it
+    # arrives carrying the parent's dates. Neither belongs to it: the
+    # registry stamps its own registered_utc and, with no claim of its own,
+    # its own created_utc. A parent-identical value is the copy, dropped
+    # here; any other registered_utc reaches the registry and is refused, and
+    # any other created_utc is kept as the successor's claim.
+    amended_entry = _drop_copied_dates(parent, amended_entry)
+
     # Refuse an empty diff BEFORE registering, so a no-op amendment does not
     # leave a registered successor behind after the record is rejected.
     #
@@ -405,6 +428,20 @@ def file_amendment(registry, amendment_log, entry_id, amended_entry,
         invalidating=bool(registered.get("amendments")),
     )
     return registered, record
+
+
+def _drop_copied_dates(parent, successor):
+    """The successor without the dates it copied from its parent.
+
+    Compared as text: a file the author wrote with an unquoted date loads as
+    a datetime, the stored parent's as a string.
+    """
+    successor = dict(successor)
+    for key in ("registered_utc", "created_utc"):
+        value = successor.get(key)
+        if value and parent.get(key) and str(value) == str(parent[key]):
+            del successor[key]
+    return successor
 
 
 class RerunRefused(Exception):
