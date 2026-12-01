@@ -759,7 +759,12 @@ def _check_remeasured(entries, ledger, findings):
         run_id = row.get("run_id", "?")
         entry_id = row.get("registry_ref")
         source = by_run.get(row.get("source_eval_run_id"))
-        source_id = (source or {}).get("run_id") or "(not recorded)"
+        if source is None:
+            # Nothing ties this verdict to an eval row. The manifests check
+            # already reports that; saying "no block was spent" about a run
+            # that is not on record would be a guess.
+            continue
+        source_id = source.get("run_id")
         spent = _touched(row) or _touched(source)
         data_hash = (source or row).get("data_hash")
 

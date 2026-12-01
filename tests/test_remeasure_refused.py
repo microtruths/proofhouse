@@ -542,6 +542,17 @@ class TestVerifyWarnings:
         _, findings = _findings(proj)
         assert _new(findings) == []
 
+    def test_a_gate_row_with_no_source_run_is_left_to_the_other_check(
+            self, proj):
+        """A gate row from before verdicts were bound to an eval run names
+        no source. Nothing on record says what it spent, so these checks say
+        nothing about it; the manifests check already reports it."""
+        proj.ledger().append_row(
+            code_hash="c-old", data_hash="d-old", universe="u-old",
+            kind="gate", blocks_touched=[], stats_scored=[], outcome="pass")
+        _, findings = _findings(proj)
+        assert _new(findings) == []
+
     def test_verify_cli_prints_the_warning(self, proj, monkeypatch):
         _old_pattern(proj, monkeypatch)
         result = proj.cli("verify")
