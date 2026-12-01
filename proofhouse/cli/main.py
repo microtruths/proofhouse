@@ -509,17 +509,25 @@ def _latest_eval_run_for(ledger, entry_id):
               help="Re-render an already-recorded verdict. Logged as "
                    "kind=maintenance and excluded from the trial count.")
 def gate(entry_id, source_run, replay):
-    """Render a pre-committed gate. Pass or fail, no interpretation."""
+    """Render a pre-committed gate. Pass or fail, no interpretation.
+
+    Refused for an entry that declares no validation block when an entry it
+    descends from already has a gate or a stage-2 eval, and for an eval run
+    that recorded the same data as such an ancestor's stage-2 eval. A
+    replay of a verdict already recorded is not refused.
+    """
     from proofhouse.chain.hashing import content_hash
     from proofhouse.core.amend import RerunRefused
     from proofhouse.core.fill import compose_filled_entry
     from proofhouse.core.gate import GateError
     from proofhouse.core.gate_run import (ProvenanceRefused,
                                           foreclosure_advisory, run_gate)
+    from proofhouse.core.lineage import RemeasureRefused
 
     root = _get_root()
+    registry = _registry(root)
     try:
-        entry = _registry(root).get_entry(entry_id)
+        entry = registry.get_entry(entry_id)
     except KeyError:
         raise click.ClickException("No such entry: {}".format(entry_id))
 
@@ -555,7 +563,12 @@ def gate(entry_id, source_run, replay):
             amendments=_amendment_log(root).for_entry(entry_id),
             block_registry=_get_block_registry(root),
             kind="maintenance" if replay else "gate",
+            # The whole line of descent, so a successor cannot be gated on
+            # data an ancestor at any depth already measured.
+            registry=registry,
         )
+    except RemeasureRefused as exc:
+        raise click.ClickException(str(exc))
     except RerunRefused as exc:
         raise click.ClickException(str(exc))
     except ProvenanceRefused as exc:
@@ -772,7 +785,11 @@ def fill(entry_id, field):
 @cli.command()
 @click.argument("entry_id")
 def report(entry_id):
-    """Render the findings memo for an entry's most recent gate."""
+    """Render the findings memo for an entry's most recent gate.
+
+    When the verdict's eval spent no validation block, the memo says so and
+    lists any block that records a read by this entry.
+    """
     from proofhouse.chain.hashing import content_hash
     from proofhouse.core.fill import compose_filled_entry
     from proofhouse.core.gate import GateError
@@ -830,7 +847,12 @@ def report(entry_id):
 @click.option("--catalog", default=None,
               help="Path to failure-catalog.md, for resolving #N citations.")
 def verify(catalog):
-    """Full integrity check across every log, not just the chains."""
+    """Full integrity check across every log, not just the chains.
+
+    Also warns on a verdict whose eval spent no validation block, on one
+    that re-measured data its own line of descent had already measured, and
+    on the same data measured at stage 2 by unrelated entries.
+    """
     from proofhouse.core.verify import (UNVERIFIABLE,
                                         catalog_citation_resolver, verify_all)
 

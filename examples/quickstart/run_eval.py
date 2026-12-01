@@ -6,10 +6,11 @@ is the smallest honest version of that call: it loads the demo's returns
 file and hands the adapter to the runner. The runner does the rest in a
 fixed order: verify the pin, read the score function from the pinned
 artifact, check block isolation, refuse a second measurement on a block this
-entry already measured, consume the block, run the artifact, score it with
-the trial count read from the ledger, write a manifest that records where
-the score function came from, and append a chained ledger row carrying the
-result's digest.
+entry already measured, load the data, refuse a run that would re-measure
+data the entry's line of descent already measured, consume the block, run
+the artifact, score it with the trial count read from the ledger, write a
+manifest that records where the score function came from, and append a
+chained ledger row carrying the result's digest.
 
 There is no score function in this file. It lives in toy_strategy.py, next
 to the strategy, so the one pin covers both. Pass `score_fn=` to `run_eval`
@@ -72,6 +73,10 @@ def main():
             ledger=ledger,
             stage=2,
             manifests_dir=os.path.join(ph, "manifests"),
+            # The registry lets the runner read the entry's whole line of
+            # descent, so a successor cannot re-measure data an ancestor
+            # already measured. Without it only the direct parents count.
+            registry=registry,
         )
     except ValueError as exc:
         # A refusal, not a crash: the runner checked something before

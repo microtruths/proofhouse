@@ -28,6 +28,7 @@ returns a hard failure rather than a warning.
 import os
 
 from proofhouse.core.amend import check_amendment_ordering
+from proofhouse.core.lineage import is_measurement, same_data_rows
 from proofhouse.core.manifest import manifest_digest, result_digest
 from proofhouse.schema.validate import ValidationError, validate_entry
 from proofhouse.schema.versions import SCHEMA_VERSION, is_valid_version
@@ -61,7 +62,8 @@ class Finding:
 
     Attributes:
         check: Which check produced it ('chain', 'schema', 'blocks',
-            'runnable', 'temporal', 'ordering', 'references', 'manifests').
+            'runnable', 'temporal', 'ordering', 'references', 'manifests',
+            'scoring', 'lineage', 'data').
         severity: 'error', 'warning', or 'unverifiable'. Only errors fail
             the verify; see UNVERIFIABLE above for why the third class is
             not one of the first two.
@@ -141,6 +143,7 @@ def verify_all(registry=None, ledger=None, amendment_log=None,
                       citation_resolver, findings)
     _check_ordering(entries, ledger, amendment_log, fill_log, findings)
     _check_manifests(by_id, ledger, manifests_dir, block_registry, findings)
+    _check_remeasured(entries, ledger, findings)
 
     ok = not any(f.severity == "error" for f in findings)
     return ok, findings
@@ -614,6 +617,122 @@ def _check_manifests(by_id, ledger, manifests_dir, block_registry, findings):
         if renders_a_verdict:
             _check_gate_blocks(row, run_id, entry_id, by_id, block_registry,
                                findings)
+
+
+def _touched(row):
+    """A row's blocks_touched as a list (BACKLOG D-5: some are a string)."""
+    touched = (row or {}).get("blocks_touched") or []
+    if isinstance(touched, str):
+        touched = [t for t in touched.split(",") if t]
+    return list(touched)
+
+
+def _check_remeasured(entries, ledger, findings):
+    """Which data a verdict rests on, for records that already exist.
+
+    BACKLOG D-14. `run_eval` and `run_gate` now refuse a successor that
+    re-measures data its line of descent already measured. Records written
+    before that refusal existed are still in the ledger, and the ledger is
+    append-only, so these are WARNINGS: an error here could never be
+    cleared.
+
+    Three findings:
+
+      lineage — a verdict whose entry has a measured ancestor, resting on an
+                eval that spent no validation block, or that recorded the
+                same data hash as an ancestor's stage-2 eval
+      data    — a verdict resting on an eval that spent no validation block,
+                where the entry has no measured ancestor (not repeated for a
+                verdict the lineage finding already covers)
+      data    — the same data hash on stage-2 eval rows of two entries that
+                are not in one line of descent. Two honest entries can share
+                a file while validating on different date ranges inside it,
+                which is why it only warns.
+    """
+    if ledger is None:
+        return
+    rows = ledger.all_rows()
+    by_run = {r.get("run_id"): r for r in rows}
+    ancestors = _ancestry(entries)
+
+    for index, row in enumerate(rows):
+        if row.get("kind") != "gate":
+            continue
+        run_id = row.get("run_id", "?")
+        entry_id = row.get("registry_ref")
+        source = by_run.get(row.get("source_eval_run_id"))
+        source_id = (source or {}).get("run_id") or "(not recorded)"
+        spent = _touched(row) or _touched(source)
+        data_hash = (source or row).get("data_hash")
+
+        lineage = ancestors.get(entry_id, set())
+        measured = [r for r in rows[:index]
+                    if r.get("registry_ref") in lineage and is_measurement(r)]
+        same = same_data_rows(measured, data_hash)
+
+        if measured and (not spent or same):
+            if spent:
+                opening = (
+                    "verdict for {} rests on eval run {}, which spent block(s) "
+                    "{} but recorded the same data hash as {}. The block name "
+                    "is new and the data is not.".format(
+                        entry_id, source_id, spent, _runs(same)))
+            else:
+                opening = (
+                    "verdict for {} rests on eval run {}, which spent no "
+                    "validation block, while its line of descent had already "
+                    "measured data ({}).".format(
+                        entry_id, source_id, _runs(measured)))
+                if same:
+                    opening += (" That eval also recorded the same data hash "
+                                "as {}.".format(_runs(same)))
+            findings.append(Finding(
+                "lineage", "warning", run_id,
+                "{} This verdict re-measured data its own line had already "
+                "measured and is not decision-grade.".format(opening)))
+        elif not spent:
+            findings.append(Finding(
+                "data", "warning", run_id,
+                "verdict for {} rests on eval run {}, which spent no "
+                "validation block, so the tool cannot tell which data it "
+                "rests on. The entry's own text is the only statement of its "
+                "grade.".format(entry_id, source_id)))
+
+    # The same data measured at stage 2 by entries outside one line.
+    first_by_hash = {}
+    reported = set()
+    for row in rows:
+        if row.get("kind") != "eval" or not is_measurement(row):
+            continue
+        data_hash = row.get("data_hash")
+        entry_id = row.get("registry_ref")
+        if not data_hash or not entry_id:
+            continue
+        seen = first_by_hash.setdefault(data_hash, {})
+        for other_id, other_row in sorted(seen.items()):
+            if other_id == entry_id or (other_id, entry_id) in reported:
+                continue
+            if (other_id in ancestors.get(entry_id, set())
+                    or entry_id in ancestors.get(other_id, set())):
+                continue
+            reported.add((other_id, entry_id))
+            findings.append(Finding(
+                "data", "warning", row.get("run_id", "?"),
+                "eval run {} ({}) and eval run {} ({}) recorded the same data "
+                "hash at stage 2, and the two entries are not in one line of "
+                "descent. Two entries can share a file honestly, for example "
+                "by validating on different date ranges inside it; if these "
+                "did not, the later run measured data the earlier one had "
+                "already measured.".format(
+                    other_row.get("run_id"), other_id,
+                    row.get("run_id"), entry_id)))
+        seen.setdefault(entry_id, row)
+
+
+def _runs(rows):
+    """'H-P eval run R-000002, H-P gate run R-000003'."""
+    return ", ".join("{} {} run {}".format(
+        r.get("registry_ref"), r.get("kind"), r.get("run_id")) for r in rows)
 
 
 def _check_eval_row(row, run_id, manifests_dir, findings):

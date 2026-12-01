@@ -191,7 +191,7 @@ instead of 0.05 now that you have seen the number.
 2. Set `validation_blocks: []`. The parent spent `demo-2024-01`, and `amend`
    refuses a successor that re-declares a spent block, naming the spender and
    this fix. A real successor names a block that did not exist when the
-   change was made.
+   change was made, over data the parent never measured.
 3. File it. One amendment record and one successor entry, together or not
    at all:
 
@@ -201,10 +201,14 @@ instead of 0.05 now that you have seen the number.
 
 4. Try for a verdict. `gate H-2026-DEMO2` refuses: no eval run. Gating it
    against the parent's run refuses: a successor gating on its parent's
-   measurement would be claiming a result it never ran. A new eval on the
-   spent block refuses: the block is consumed. Re-gating or replaying the
-   parent refuses: a window already spent under a different specification
-   is the cardinal sin.
+   measurement would be claiming a result it never ran. A stage-2 eval of
+   the successor refuses: it declares no block and its parent has already
+   measured data, so a new measurement could not be told apart from a
+   second look at the parent's data. Declaring a fresh block over the same
+   file does not get past it either: the runner refuses an eval whose data
+   hash matches one its line of descent already measured at stage 2.
+   Re-gating or replaying the parent refuses: a window already spent under a
+   different specification is the cardinal sin.
 
 Every one of those refusals is the tool working. The honest end state of the
 demo is a successor waiting for data that postdates it, which the demo does
@@ -252,6 +256,7 @@ proofhouse/
     manifest.py    # Run provenance + the result itself
     gate.py        # The verdict function. PURE — no clock, no I/O, no eval()
     gate_run.py    # Orchestration: re-run lock, then verdict, then record
+    lineage.py     # A successor may not re-measure its line's data
     amend.py       # Amendments, rejected ideas, the re-run lock
     fill.py        # Pending-field fills from pinned rules
     verify.py      # Consistency BETWEEN records, not just within them
@@ -409,6 +414,27 @@ What holds it now:
   later validate on it, so the refusal keys on the recorded eval row.
   Subperiod runs that decompose a parent eval are exempt, and a run whose
   pipeline broke before its row was written leaves no row and can be re-run.
+- **A successor cannot re-measure its line's data.** An ancestor is
+  *measured* once it has a gate row or a stage-2 eval row. An entry that
+  declares no validation block and has a measured ancestor at any depth
+  cannot run a stage-2 eval and cannot be gated. A stage-2 eval whose data
+  hash equals the data hash of a measured ancestor's stage-2 eval is refused
+  even when the entry declares a fresh block, because the same file under a
+  new block name is the same data. Both refusals come before any block is
+  consumed or any row or manifest is written, so the fresh block stays
+  unspent. `run_eval` and `run_gate` take an optional `registry` argument;
+  pass it, as `examples/quickstart/run_eval.py` does, so the whole line of
+  descent is checked. Without it only the parents an entry names in
+  `depends_on` are. `proofhouse gate` always passes it. Stage-1 runs,
+  subperiod runs, a replay of a verdict already recorded, and an entry with
+  no parent are not affected; an entry with no parent and no block can
+  still run and gate, and `verify` and `report` say that its verdict spent
+  no block. The comparison is of whole files: a line of entries that keeps
+  every block's data in one file has to give each validation run a file
+  holding only that block's data, or the later run is refused. **The
+  limit:** the tool compares hashes, and changing one byte of a file gives a
+  new hash. This closes the careless route and the tempting one, not a
+  determined one.
 - **The gate row records `source_eval_run_id`, `result_hash` and the exact
   criterion outcomes**, as canonical decimal strings.
 - **`report` reads the recorded row, recomputes from the bound result, and
@@ -599,6 +625,14 @@ verifies clean at the chain level while being wrong:
   does not hold
 - a statistic computed by a score function the artifact pin did not cover
   (a warning), or by a run from before the pin existed (unverifiable)
+- a verdict whose evaluation re-measured data its own line of descent had
+  already measured, recorded before the runner refused it (a warning, since
+  the ledger is append-only and an error could never clear)
+- a verdict whose evaluation spent no validation block, so the tool cannot
+  tell which data it rests on (a warning)
+- the same data hash measured at stage 2 by two entries that are not in one
+  line of descent (a warning: two honest entries can share a file while
+  validating on different date ranges inside it)
 
 ### Three severities, not two
 

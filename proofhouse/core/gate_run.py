@@ -39,6 +39,7 @@ missing.
 
 import os
 
+from proofhouse.core import lineage
 from proofhouse.core.amend import check_rerun_lock
 from proofhouse.core.gate import compute_foreclosure, evaluate_gate
 from proofhouse.core.manifest import manifest_digest, result_digest
@@ -339,7 +340,7 @@ def _prior_decision_row(ledger, entry_id, source_run_id, eval_row):
 
 def run_gate(entry, source_run_id, ledger, manifests_dir,
              amendments=None, block_registry=None, derived_inputs=None,
-             kind=_DECISION_KIND):
+             kind=_DECISION_KIND, registry=None):
     """Check the lock, recover the bound result, render the verdict, record it.
 
     Args:
@@ -357,6 +358,9 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
         kind: 'gate' (decision-grade, at most one per source run) or
             'maintenance' (an explicit replay, excluded from the
             multiplicity count).
+        registry: Optional Registry. Pass it. With it, the re-measure check
+            (D-14) reads the entry's whole line of descent; without it, only
+            the parents the entry names in `depends_on`.
 
     Returns:
         (Verdict, run_id).
@@ -367,6 +371,9 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
         ProvenanceRefused: The result is not bound to a recorded eval run for
             this entry, or a decision-grade verdict already exists for this
             (entry, source run). Nothing is recorded.
+        RemeasureRefused: The entry declares no validation block and its line
+            of descent has already measured data, or the source run recorded
+            the same data as an ancestor's stage-2 eval. Nothing is recorded.
         GateRefusal: The gate specification is malformed. Nothing is recorded.
         GateExecutionError: The pipeline did not deliver a statistic. Nothing
             is recorded — pipeline failure is not a gate outcome (§2.5).
@@ -396,8 +403,8 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
         entry_id, source_run_id, ledger, manifests_dir)
 
     # 3. One decision per measurement.
+    prior = _prior_decision_row(ledger, entry_id, source_run_id, eval_row)
     if kind == _DECISION_KIND:
-        prior = _prior_decision_row(ledger, entry_id, source_run_id, eval_row)
         if prior is not None:
             raise ProvenanceRefused(
                 "{} already carries a decision-grade verdict for {} "
@@ -410,6 +417,15 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
                     prior.get("run_id"), source_run_id, prior.get("outcome"),
                     _REPLAY_KIND)
             )
+
+    # 3b. No verdict on data the line already measured (BACKLOG D-14).
+    #     A replay of a verdict already recorded for this source run is
+    #     re-rendering a decision, not making one, so it is let through; a
+    #     replay with no recorded decision behind it would be a verdict in
+    #     all but name, and is checked like one.
+    if not (kind == _REPLAY_KIND and prior is not None):
+        lineage.refuse_unbound_gate(entry, eval_row, ledger.all_rows(),
+                                    registry)
 
     # 4. The verdict. Any raise here leaves the ledger untouched, which is the
     #    point: a verdict is only ever recorded when one was actually reached.

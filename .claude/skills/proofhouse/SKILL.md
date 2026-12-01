@@ -57,6 +57,14 @@ derives depends on the trial count.
   descendant, not by an ancestor. Set `validation_blocks: []` on such a
   successor and say why in the rationale, or it sits as a permanent verify
   error.
+- **A successor cannot re-measure its line's data.** Once an ancestor at any
+  depth has a gate row or a stage-2 eval row, a successor with
+  `validation_blocks: []` cannot run a stage-2 eval or be gated, and a
+  stage-2 eval whose data hash matches that ancestor's is refused even under
+  a fresh block name. A successor with no block is a record of the change,
+  not a route to a verdict. The tool compares hashes, so changing one byte
+  of a file gets past it; that is the limit of what the tool can see, not a
+  route to use.
 - **The entry YAML is not the whole truth.** Facts are distributed, and some
   fields go stale by design. A filled `power_check` still reads
   `pending: true` on the entry file. Check the authoritative store:
@@ -104,10 +112,14 @@ one from your script instead, the manifest records that and `verify` warns
 that the number is attested, not verified. The runner then does everything
 else in a fixed order: verify the artifact pin, check block isolation,
 refuse a second measurement on a block this entry already recorded an eval
-on, consume the block, run the artifact with parameters from the entry,
+on, load the data, refuse a stage-2 run that would re-measure data the
+entry's line of descent already measured, consume the block, run the
+artifact with parameters from the entry,
 score it with the trial count read from the ledger, write a manifest, and
-append a chained ledger row carrying the result's digest. The smallest
-honest version of that script is `examples/quickstart/run_eval.py`. Copy it
+append a chained ledger row carrying the result's digest. Pass the
+registry as `registry=` so the whole line of descent is checked; without it
+only the parents the entry names are. The smallest honest version of that
+script is `examples/quickstart/run_eval.py`. Copy it
 and change the adapter; put your score function in your artifact. Do not
 skip the runner: a result that did not pass through it has no manifest and
 cannot be gated.
@@ -151,7 +163,9 @@ this is the path to know cold.
    One amendment record (A-*) and one successor entry, together or not at
    all.
 4. Expect refusals and read them: the successor has no eval run; it may not
-   gate on the parent's run; a new eval on the spent block is refused; a
+   gate on the parent's run; a stage-2 eval of a successor with no block is
+   refused because its parent already measured data; the same data under a
+   new block name is refused because its hash matches the parent's; a
    re-gate or replay of the parent after the amendment is refused as the
    cardinal sin. Each refusal says what to do instead. The honest end state
    is a successor waiting for data that postdates it.
@@ -177,8 +191,9 @@ Each of these has cost a real session something.
 1. **Never re-gate.** A verdict is final. `on_fail` clauses are binding,
    typically "blocks are spent; a revised hypothesis validates on blocks
    postdating its registration." The tool refuses a second eval on a block
-   the entry already measured and a re-gate after an amendment; the rule
-   still binds any analysis you do outside it. Analysis of spent data after
+   the entry already measured, a successor's stage-2 eval on data its line
+   already measured, and a re-gate after an amendment; the rule still binds
+   any analysis you do outside it. Analysis of spent data after
    a verdict is next-cycle input, labelled as such, never part of the
    verdict.
 2. **Power: know which rule you are under.** The Sharpe rule

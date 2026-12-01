@@ -9,8 +9,12 @@ executing an evaluation. It performs every safety check in fixed order:
     2. Enforce block isolation  (V-block in stage-1 = hard error — §5.2)
     3. Check contamination  (transitive — §1b)
     4. Refuse an amended entry reusing its parent's blocks
+   4b. Refuse a second eval on a block this entry already measured
+   4c. Load the artifact and resolve the score function
+   4d. Load data via adapter, which fixes the data hash
+   4e. Refuse a stage-2 run that would re-measure its line's data (D-14)
     5. Consume blocks  (single-use enforcement — E4/A7)
-    6. Load data via adapter
+    6. (Loading the data was step 6; it moved to 4d)
     7. Run artifact with parameters from the entry  (not embedded constants)
     8. Score result  (trial count FROM the ledger, never a parameter — §4)
     9. Build manifest with full provenance  (§5.3), including the result
@@ -19,7 +23,7 @@ executing an evaluation. It performs every safety check in fixed order:
    11. Append ledger row with stage, segment, and both digests
    12. Return (ScoredResult, Diagnostics, manifest)
 
-Every refusal (3 and 4) precedes consumption (5) so that a rejected run
+Every refusal (3 to 4e) precedes consumption (5) so that a rejected run
 does NOT burn its V-blocks. consume_block has no inverse; spending blocks
 on a run that never executes is an unrecoverable loss (B1).
 
@@ -42,6 +46,7 @@ from datetime import datetime, timezone
 
 from proofhouse.chain.canonical import decimal_str
 from proofhouse.core.artifact_pin import verify_pin
+from proofhouse.core import lineage
 from proofhouse.core.blocks import _SINGLE_USE_SEGMENTS
 from proofhouse.eval.types import ScoredResult, Diagnostics
 
@@ -70,7 +75,7 @@ class EvalResult:
 
 def run_eval(entry, adapter, block_registry, ledger,
              stage, score_fn=None, manifests_dir=None, seed=None,
-             ledger_kind="eval", parent_run_id=None):
+             ledger_kind="eval", parent_run_id=None, registry=None):
     """Execute a complete evaluation run with all safety guarantees.
 
     This is the ONLY public entry point. Every safety property —
@@ -108,13 +113,19 @@ def run_eval(entry, adapter, block_registry, ledger,
                        persisted to disk here. §5.3: "a result without a
                        manifest is not a result."
         seed: Optional random seed for reproducibility.
+        registry: Optional Registry. Pass it. With it, the contamination
+                  check and the re-measure check (D-14) read the entry's
+                  whole line of descent; without it they can only see the
+                  parents the entry names in `depends_on`.
 
     Returns:
         EvalResult with scored, diagnostics, manifest, and run_id.
 
     Raises:
         ValueError: If any safety check fails (pin mismatch, block
-                    isolation violation, contamination detected).
+                    isolation violation, contamination detected, or a
+                    stage-2 run that would re-measure data its line of
+                    descent already measured).
         FileNotFoundError: If the artifact file does not exist.
     """
     entry_id = entry["id"]
@@ -157,7 +168,10 @@ def run_eval(entry, adapter, block_registry, ledger,
     # consume_block has no inverse — spending blocks on a refused run
     # is an unrecoverable loss against B1's design goal.
     from proofhouse.core.screen import check_contamination
-    contamination = check_contamination(entry_id, ledger)
+    # With the registry the check is transitive, so an amended descendant
+    # of a contaminated entry inherits it. It used to be called without one,
+    # and the inherited half never ran.
+    contamination = check_contamination(entry_id, ledger, registry)
     if contamination["contaminated"]:
         raise ValueError(
             "Entry {} is contaminated and cannot be evaluated.\n"
@@ -221,15 +235,31 @@ def run_eval(entry, adapter, block_registry, ledger,
     score_fn, scoring = _resolve_score_fn(
         score_fn, module, artifact_path, expected_hash)
 
+    # ---- Step 4d: Load data ----
+    # Before consumption, so the data hash is known while a refusal can
+    # still cost nothing. Loading or hashing the data is not measuring it;
+    # running the artifact on it is.
+    data = adapter.load_returns()
+    data_hash = adapter.data_hash
+
+    # ---- Step 4e: A successor may not re-measure its line's data ----
+    # BACKLOG D-14. The checks above look only at the blocks the entry
+    # declares. An entry that declares none was checked against nothing, so
+    # a successor amended to `validation_blocks: []` ran a stage-2 eval on
+    # the data its parent had already been gated on, and gated PASS. And
+    # nothing tied the data the adapter loads to any block, so the same file
+    # under a fresh block name passed too. Stage-1 runs are not verdicts and
+    # are not refused here.
+    if stage == 2:
+        lineage.refuse_remeasure(entry, data_hash, ledger.all_rows(),
+                                 registry)
+
     # ---- Step 5: Consume blocks ----
     # Record that this entry has touched these blocks. V-blocks are
     # single-use (E4/A7). This is where the consumption ledger that
     # replaced the hand-maintained "Preserved Assets" table gets updated.
     for bid in validation_blocks:
         block_registry.consume_block(bid, entry_id, seam_acknowledged)
-
-    # ---- Step 6: Load data ----
-    data = adapter.load_returns()
 
     # ---- Step 7: Run artifact ----
     # Parameters come from the entry, not from embedded constants.
@@ -276,7 +306,7 @@ def run_eval(entry, adapter, block_registry, ledger,
     manifest = _create_eval_manifest(
         run_id=None,  # filled after ledger append
         code_hash=expected_hash,
-        data_hash=adapter.data_hash,
+        data_hash=data_hash,
         seed=seed,
         registry_ref=entry_id,
     )
@@ -342,7 +372,7 @@ def run_eval(entry, adapter, block_registry, ledger,
     outcome_str = "{}={}".format(scored.statistic, decimal_str(scored.value))
     ledger.append_row(
         code_hash=expected_hash,
-        data_hash=adapter.data_hash,
+        data_hash=data_hash,
         universe=universe,
         kind=ledger_kind,
         blocks_touched=validation_blocks,

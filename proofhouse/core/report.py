@@ -179,7 +179,7 @@ def _bound(entry, row, ledger, manifests_dir, block_registry, derived_inputs):
     """The bound path: digests checked, verdict recomputed, sides compared."""
     source_id = row.get("source_eval_run_id")
     try:
-        scored, _, manifest = load_bound_result(
+        scored, eval_row, manifest = load_bound_result(
             entry.get("id"), source_id, ledger, manifests_dir)
     except ProvenanceRefused as exc:
         # THE MANIFEST MOVED. The gate row is chained — it cannot be edited
@@ -214,7 +214,7 @@ def _bound(entry, row, ledger, manifests_dir, block_registry, derived_inputs):
             "historical one through the tool that rendered it.".format(
                 row.get("run_id"), "\n  ".join(differences)))
 
-    return verdict, results, {
+    provenance = {
         "status": "bound",
         "gate_run_id": row.get("run_id"),
         "source_eval_run_id": source_id,
@@ -227,6 +227,42 @@ def _bound(entry, row, ledger, manifests_dir, block_registry, derived_inputs):
                                 row.get("result_hash"))),
         "scoring": _scoring_provenance(manifest),
     }
+    blocks = _blocks_provenance(entry.get("id"), eval_row, block_registry)
+    if blocks is not None:
+        provenance["blocks"] = blocks
+    return verdict, results, provenance
+
+
+def _blocks_provenance(entry_id, eval_row, block_registry):
+    """What the record says about the data a no-block verdict rests on.
+
+    BACKLOG D-14. BOUND says the numbers are the recorded ones; it says
+    nothing about which data they were measured on. When the eval spent a
+    validation block, the block says that. When it spent none, the tool
+    cannot say, and the memo must not read as though it could.
+
+    Returns None when the eval spent a block, so such a memo reads exactly
+    as before. Otherwise {'reads': [(block_id, segment), ...]}, listing
+    every block whose record names this entry as a reader or in an
+    acknowledgment note; 'reads' is None when no block registry was given.
+    """
+    touched = (eval_row or {}).get("blocks_touched") or []
+    if isinstance(touched, str):
+        touched = [t for t in touched.split(",") if t]
+    if touched:
+        return None
+    if block_registry is None:
+        return {"reads": None}
+    reads = []
+    for block in block_registry.list_blocks():
+        named = {c.get("entry_id") for c in block.get("consumed_by") or []}
+        named |= {n.get("entry_id")
+                  for n in block.get("consumption_notes") or []}
+        ack = block.get("promotion_acknowledgment") or {}
+        named |= set(ack.get("prior_consumption") or [])
+        if entry_id in named:
+            reads.append((block.get("id"), block.get("segment")))
+    return {"reads": sorted(reads)}
 
 
 def _scoring_provenance(manifest):
@@ -634,6 +670,21 @@ def render_text(report):
     if scoring:
         add("scoring: {}. {}".format(scoring["status"].upper(),
                                      scoring["note"]))
+    blocks = prov.get("blocks")
+    if blocks:
+        add("blocks: NONE SPENT. This verdict's evaluation spent no "
+            "validation block, so the tool cannot say which data it rests "
+            "on.")
+        if blocks["reads"] is None:
+            add("  No block registry was supplied, so recorded block reads "
+                "were not checked.")
+        elif blocks["reads"]:
+            add("  Blocks that record a read by {}: {}.".format(
+                report["entry_id"], ", ".join(
+                    "{} (segment {})".format(block_id, segment)
+                    for block_id, segment in blocks["reads"])))
+        else:
+            add("  No block records a read by {}.".format(report["entry_id"]))
 
     add("\n--- Gate ---")
     add("combination: {}".format(report["combination"]))
