@@ -474,3 +474,51 @@ class TestBlocks:
         assert block["segment"] == "V"
         assert len(block["consumed_by"]) == 1
         assert block["consumed_by"][0]["entry_id"] == "H-001"
+
+
+class TestAddBlockRequiredFieldsAndDates:
+    """`blocks add` needs id, segment, start and end; dates are stored as text."""
+
+    def test_missing_fields_are_all_named(self):
+        reg = BlockRegistry()
+        with pytest.raises(ValueError) as exc:
+            reg.add_block({"id": "B-BARE", "segment": "V"})
+        message = str(exc.value)
+        assert "start" in message and "end" in message
+        assert reg.list_blocks() == []
+
+    def test_missing_id_is_refused_plainly(self):
+        reg = BlockRegistry()
+        with pytest.raises(ValueError) as exc:
+            reg.add_block({"segment": "V"})
+        message = str(exc.value)
+        for field in ("id", "start", "end"):
+            assert field in message
+
+    def test_date_objects_are_stored_as_the_text_a_quoted_file_gives(self):
+        import datetime as dt
+        quoted = BlockRegistry()
+        quoted.add_block({
+            "id": "B-Q", "segment": "V", "start": "2024-01-01",
+            "end": "2024-02-29", "data_complete": True,
+            "completed_at": "2024-03-15T00:00:00Z",
+        })
+        unquoted = BlockRegistry()
+        unquoted.add_block({
+            "id": "B-Q", "segment": "V", "start": dt.date(2024, 1, 1),
+            "end": dt.date(2024, 2, 29), "data_complete": True,
+            "completed_at": dt.datetime(2024, 3, 15, tzinfo=dt.timezone.utc),
+        })
+        assert unquoted.get_block("B-Q") == quoted.get_block("B-Q")
+
+    def test_spent_block_refusal_cites_e4_not_a7(self):
+        reg = BlockRegistry()
+        reg.add_block({
+            "id": "B-V", "segment": "V", "start": "2024-01-01",
+            "end": "2024-02-29", "data_complete": True,
+        })
+        reg.consume_block("B-V", "H-1")
+        with pytest.raises(ValueError) as exc:
+            reg.consume_block("B-V", "H-2")
+        assert "(E4)" in str(exc.value)
+        assert "A7" not in str(exc.value)

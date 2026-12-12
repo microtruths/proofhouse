@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 import click
 import yaml
 
-from proofhouse.core.blocks import BlockRegistry
+from proofhouse.core.blocks import _SINGLE_USE_SEGMENTS, BlockRegistry
 from proofhouse.core.ledger import Ledger
 from proofhouse.core.registry import Registry
 from proofhouse.schema.validate import ValidationError
@@ -78,7 +78,70 @@ def _get_block_registry(root):
     return BlockRegistry(path=blocks_file)
 
 
+class _TextDatesLoader(yaml.SafeLoader):
+    """SafeLoader that leaves dates and times as the text they were written as.
+
+    Used for block files only. A block's dates are stored as text, and an
+    unquoted `start: 2024-01-01` should store exactly what the quoted form
+    stores, not a date object that later readers trip over.
+    """
+
+
+_TextDatesLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers
+            if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+def _read_yaml_mapping(path, loader=yaml.SafeLoader):
+    """Read a YAML file that must hold a mapping, or stop with one plain line.
+
+    Every command that takes a file goes through here, so a missing,
+    unreadable, empty or malformed file is an error message and exit 1,
+    never a traceback.
+    """
+    if not os.path.exists(path):
+        raise click.ClickException(
+            "No file at {}. Check the path and try again.".format(path))
+    if os.path.isdir(path):
+        raise click.ClickException(
+            "{} is a folder, not a file. Give the path to a YAML file."
+            .format(path))
+    try:
+        with open(path) as fh:
+            data = yaml.load(fh, Loader=loader)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = (" (line {}, column {})".format(mark.line + 1, mark.column + 1)
+                 if mark is not None else "")
+        problem = getattr(exc, "problem", None) or str(exc)
+        raise click.ClickException(
+            "{} is not valid YAML{}: {}. Fix the file and try again.".format(
+                path, where, problem))
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or str(exc)
+        raise click.ClickException(
+            "Could not read {}: {}.".format(path, reason))
+    if data is None:
+        raise click.ClickException(
+            "{} is empty. It should hold `key: value` lines.".format(path))
+    if not isinstance(data, dict):
+        raise click.ClickException(
+            "{} holds a {} at the top level. It should hold `key: value` "
+            "lines.".format(path, "list" if isinstance(data, list)
+                            else "single value"))
+    return data
+
+
+def _version():
+    import proofhouse
+    return proofhouse.__version__
+
+
 @click.group()
+@click.version_option(version=_version(), prog_name="proofhouse",
+                      message="%(prog)s %(version)s")
 def cli():
     """proofhouse — personal research harness."""
     pass
@@ -88,8 +151,8 @@ def cli():
 def init():
     """Initialize a proofhouse project in the current directory.
 
-    Creates registry/, ledger/, manifests/, blocks/ directories.
-    Initializes git if not already a git repo.
+    Creates .proofhouse/ here, with registry/, ledger/, manifests/ and
+    blocks/ inside it. Initializes git if this directory has no .git.
     """
     root = os.getcwd()
     _ensure_dirs(root)
@@ -138,12 +201,15 @@ def blocks():
 @blocks.command("add")
 @click.argument("block_file")
 def blocks_add(block_file):
-    """Add a block from a YAML file."""
+    """Add a block from a YAML file.
+
+    The file needs id, segment, start and end. Dates may be written with or
+    without quotes; they are stored as the text written.
+    """
     root = _get_root()
     block_reg = _get_block_registry(root)
 
-    with open(block_file) as f:
-        block = yaml.safe_load(f)
+    block = _read_yaml_mapping(block_file, loader=_TextDatesLoader)
 
     try:
         block_reg.add_block(block)
@@ -151,6 +217,13 @@ def blocks_add(block_file):
     except (ValueError, KeyError) as e:
         click.echo("Error: {}".format(e), err=True)
         sys.exit(1)
+
+
+def _date_text(value):
+    """A stored block date for display: its first ten characters, or '?'."""
+    if value is None or value == "":
+        return "?"
+    return str(value)[:10]
 
 
 @blocks.command("list")
@@ -169,9 +242,11 @@ def blocks_list():
         seams = b.get("seams", [])
         line = "{id}  {segment}  {start} → {end}  complete={complete}".format(
             id=b["id"],
-            segment=b["segment"],
-            start=b["start"][:10],
-            end=b["end"][:10],
+            segment=b.get("segment", "?"),
+            # str() first: a block added before dates were stored as text
+            # may hold a date object, and a missing date shows as "?".
+            start=_date_text(b.get("start")),
+            end=_date_text(b.get("end")),
             complete=b.get("data_complete", False),
         )
         if consumed:
@@ -330,10 +405,8 @@ def register(entry_file):
     file must not set registered_utc; the tool stamps it.
     """
     root = _get_root()
+    entry = _read_yaml_mapping(entry_file)
     _ensure_dirs(root)
-
-    with open(entry_file) as f:
-        entry = yaml.safe_load(f)
 
     block_reg = _get_block_registry(root)
     reg_dir = os.path.join(root, ".proofhouse", "registry")
@@ -389,10 +462,17 @@ def status():
         click.echo("\n=== Blocks ===")
         for b in all_blocks:
             consumed = b.get("consumed_by", [])
-            status_str = "available" if b.get("data_complete") else "INCOMPLETE"
-            click.echo("  {}: segment={} status={} consumed_by={}".format(
-                b["id"], b["segment"], status_str,
-                [c["entry_id"] for c in consumed] if consumed else "none"
+            readers = [c["entry_id"] for c in consumed]
+            # Two separate facts: whether the data is complete, and, for a
+            # single-use segment, whether the block has been spent. The line
+            # used to say status=available for a spent block (BACKLOG D-13).
+            data_str = "complete" if b.get("data_complete") else "INCOMPLETE"
+            spent_str = ""
+            if b.get("segment") in _SINGLE_USE_SEGMENTS:
+                spent_str = " SPENT" if readers else " unspent"
+            click.echo("  {}: segment={} data={}{} consumed_by={}".format(
+                b["id"], b.get("segment", "?"), data_str, spent_str,
+                readers if readers else "none"
             ))
 
     # Registry status
@@ -504,6 +584,27 @@ def _latest_eval_run_for(ledger, entry_id):
     return candidates[-1]["run_id"] if candidates else None
 
 
+def _threshold_as_written(entry, criterion):
+    """The threshold for the printed verdict line, as the entry wrote it.
+
+    Display only. The ledger row records the criterion's canonical decimal
+    string (`CriterionOutcome.to_dict`), and `report` compares against that,
+    so nothing recorded or compared reads this. A literal is shown as the
+    entry wrote it ("0.05", not 0.050000000000000003); a derived threshold,
+    or a literal that cannot be found, shows the canonical value.
+    """
+    if criterion.threshold_source != "literal":
+        return criterion.threshold
+    try:
+        written = entry["gate"]["criteria"][criterion.name]["threshold"][
+            "literal"]
+    except (KeyError, TypeError):
+        return criterion.threshold
+    if isinstance(written, bool) or not isinstance(written, (str, int)):
+        return criterion.threshold
+    return written
+
+
 @cli.command()
 @click.argument("entry_id")
 @click.option("--source-run", default=None,
@@ -588,7 +689,8 @@ def gate(entry_id, source_run, replay):
     for c in verdict.criteria:
         actual = "infeasible" if c.infeasible else c.actual
         click.echo("  {}  {}  {} {} {}   {}".format(
-            c.name, c.statistic, actual, c.comparator, c.threshold,
+            c.name, c.statistic, actual, c.comparator,
+            _threshold_as_written(effective, c),
             "PASS" if c.passed else "FAIL"))
 
     # No softening. §2.1's whole point is that 0.0495 against >= 0.05 reads as
@@ -926,8 +1028,7 @@ def amend(entry_id, amended_file, rationale, impact):
     from proofhouse.core.amend import AmendmentRefused, file_amendment
 
     root = _get_root()
-    with open(amended_file) as fh:
-        amended = yaml.safe_load(fh)
+    amended = _read_yaml_mapping(amended_file)
 
     try:
         registered, record = file_amendment(

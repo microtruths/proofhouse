@@ -265,7 +265,10 @@ class TestOneEvalPerValidationBlock:
         message = str(exc.value)
         assert "already recorded eval run {}".format(first.run_id) in message
         assert "V-1" in message
-        assert "--replay" in message
+        # No verdict is recorded yet, so the next step offered is the gate,
+        # not a replay of a verdict that does not exist.
+        assert "proofhouse gate H-E" in message
+        assert "--replay" not in message
         # Nothing consumed, written or chained.
         assert len(p.ledger.all_rows()) == 1
         assert p.manifest_files() == ["{}.yaml".format(first.run_id)]

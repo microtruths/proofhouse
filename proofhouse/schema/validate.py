@@ -3,7 +3,7 @@
 Validation for proofhouse registry entries.
 
 Phase 0 Build Plan §5 — the six enforced checks (E1–E6) plus
-schema validators V1–V14.
+schema validators V1–V18.
 
 E1: Gate combination required, no default (A5)
 E2: Threshold anti-circularity — derived source_blocks may not have segment V (A2)
@@ -23,7 +23,8 @@ V-8:  validation_blocks referencing segment-E → rejected
 V-9:  depends_on referencing nonexistent entry → rejected
 V-10: power_check.value.pending without fill_rule → rejected
 V-11: schema_version must be present and valid
-V-12: feasibility.sleeve_range must be a 2-element list of decimal strings
+V-12: feasibility.sleeve_range, when given, must be a 2-element list of
+      decimal strings. Left out or null passes
 V-13: p_value_sidedness required, no default (one-sided | two-sided).
       Defines schema version 2; a record carrying a valid earlier version
       is not asked for it (schema/versions.py)
@@ -38,8 +39,14 @@ V-17: the feasibility block must be internally executable — a rebalance
 V-18: registered_utc, stamped by the tool at registration, must be present
       and well formed. Defines schema version 3; a record carrying a valid
       earlier version is not asked for it (schema/versions.py)
+
+Not a numbered rule: a value YAML reads as a float or a date (an unquoted
+0.05 or 2026-01-01) is listed among the errors by unquoted_value_errors. The
+hashed form refuses floats and cannot store dates, so these were always
+refused; they used to be refused by a crash in the hashing code.
 """
 
+import datetime
 import math
 import re
 
@@ -73,7 +80,8 @@ class ValidationError(Exception):
 def validate_entry(entry, block_registry=None, existing_entries=None):
     """Validate a registry entry against all checks.
 
-    Runs schema validators (V1–V14) and behavioral checks (E1–E6).
+    Runs schema validators (V1–V18) and behavioral checks (E1–E6), and
+    lists any value written without the quotes it needs.
 
     Args:
         entry: Dict representing the registry entry.
@@ -85,7 +93,11 @@ def validate_entry(entry, block_registry=None, existing_entries=None):
     """
     errors = []
 
-    # --- Schema validators (V1–V14) ---
+    # Values the hashed form cannot hold, every one at once, with the fix.
+    # Listed first: they are the likeliest cause of a first refusal.
+    errors.extend(unquoted_value_errors(entry))
+
+    # --- Schema validators (V1–V18) ---
 
     # V-11: schema_version must be present and valid
     sv = entry.get("schema_version")
@@ -117,7 +129,8 @@ def validate_entry(entry, block_registry=None, existing_entries=None):
         if not isinstance(sleeve_range, list) or len(sleeve_range) != 2:
             errors.append(
                 "V-12: feasibility.sleeve_range must be a 2-element list "
-                "[min, max]. Got: {!r}".format(sleeve_range)
+                "[min, max]. Got: {!r}. If the hypothesis has no position "
+                "size, leave it out or set it to null.".format(sleeve_range)
             )
             valid_range = False
         elif not all(isinstance(v, str) for v in sleeve_range):
@@ -535,6 +548,70 @@ def _nested_get(d, *keys):
             return None
         d = d.get(key)
     return d
+
+
+def unquoted_value_errors(entry):
+    """One error line for every value the hashed form cannot hold.
+
+    YAML reads an unquoted 0.05 as a float and an unquoted 2026-01-01 as a
+    date. Canonical rule 3 forbids floats in hashed records and a date
+    object has no JSON form, so `chain/canonical.py` refuses both — as a
+    crash, one value at a time. This lists them all, by path, with the fix.
+    The canonical refusal stays as the last line of defence.
+
+    Text, whole numbers, true/false, null, lists and mappings are what the
+    hashed form stores, and are never flagged.
+
+    Returns:
+        A list of error strings, empty when there is nothing to fix.
+    """
+    errors = []
+    for path, value in _walk_values(entry, ""):
+        if isinstance(value, (str, bool, int)) or value is None:
+            continue
+        if isinstance(value, float):
+            errors.append(
+                "{}: {!r} is written without quotes, so it is read as a "
+                "number with a decimal point. Registered records store "
+                "decimals as text. Write it in quotes: \"{!r}\".".format(
+                    path, value, value))
+        elif isinstance(value, datetime.datetime):
+            offset = value.utcoffset()
+            if offset is None or offset == datetime.timedelta(0):
+                text = value.strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                text = value.isoformat()
+            errors.append(
+                "{}: {} is written without quotes, so it is read as a date "
+                "and time. Registered records store dates as text. Write it "
+                "in quotes: \"{}\".".format(path, text, text))
+        elif isinstance(value, datetime.date):
+            text = value.isoformat()
+            errors.append(
+                "{}: {} is written without quotes, so it is read as a date. "
+                "Registered records store dates as text. Write it in "
+                "quotes: \"{}\".".format(path, text, text))
+        else:
+            errors.append(
+                "{}: holds a value of type {}, which a registered record "
+                "cannot store. Write it as text in quotes.".format(
+                    path, type(value).__name__))
+    return errors
+
+
+def _walk_values(obj, path):
+    """Yield (path, value) for every leaf, with dotted keys and [i] indexes."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            child = "{}.{}".format(path, key) if path else str(key)
+            for item in _walk_values(value, child):
+                yield item
+    elif isinstance(obj, (list, tuple)):
+        for index, value in enumerate(obj):
+            for item in _walk_values(value, "{}[{}]".format(path, index)):
+                yield item
+    else:
+        yield path, obj
 
 
 def _check_no_field(entry, field_name, errors, message):

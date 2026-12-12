@@ -143,7 +143,7 @@ cannot be gated.
 3. Pin the artifact. `signal.implementation` on the entry carries the path
    and the sha256 of the file that will run. The runner refuses any other
    file, or that file edited.
-4. `register`. Validators V1 to V17 and checks E1 to E6 run here. A refusal
+4. `register`. Validators V1 to V18 and checks E1 to E6 run here. A refusal
    is a refusal; do not weaken the entry to get past it without saying so
    in the entry's own prose.
 5. `fill` each pending field. Once only. A flag (power below 0.5) is
@@ -176,7 +176,8 @@ this is the path to know cold.
    refused because its parent already measured data; the same data under a
    new block name is refused because its hash matches the parent's; a
    re-gate or replay of the parent after the amendment is refused as the
-   cardinal sin. Each refusal says what to do instead. The honest end state
+   cardinal sin; `report` on the parent still prints its recorded verdict.
+   Each refusal says what to do instead. The honest end state
    is a successor waiting for data that postdates it.
 
 A refusal from `run_eval` arrives as a Python exception whose message carries

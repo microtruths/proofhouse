@@ -114,7 +114,10 @@ def make_entry_template():
         },
         "feasibility": {
             "min_order_notional_usd": None,
-            "sleeve_range": [],
+            # [min, max] as decimal strings when the hypothesis has a
+            # position size. None, like leaving it out, passes V-12; an
+            # empty list does not.
+            "sleeve_range": None,
             "instruments_held": None,
             "rebalance_band": None,
         },

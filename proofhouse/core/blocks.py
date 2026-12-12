@@ -23,6 +23,7 @@ Segment hierarchy (from least to most restricted):
 """
 
 import copy
+import datetime
 import os
 
 import yaml
@@ -56,6 +57,37 @@ _SEAM_CHECK_SEGMENTS = frozenset({"V"})
 # false alarms burying the single real one. A check that cries wolf teaches
 # you to skip its output.
 _UNTOUCHED_CLAIM_SEGMENTS = frozenset({"R", "V"})
+
+
+# What `add_block` refuses to store without. The other documented fields
+# (data_complete, completed_at, sources, seams) have safe readings when
+# absent and are not refused, so blocks files that already omit them still
+# load and add as before.
+_REQUIRED_BLOCK_FIELDS = ("id", "segment", "start", "end")
+
+
+def _dates_as_text(value):
+    """Replace date and time objects with ISO text, recursively.
+
+    YAML reads an unquoted 2024-01-01 as a date object. Stored as one, it
+    crashed every reader that treats block dates as text. A date becomes
+    YYYY-MM-DD; a UTC or zone-less time becomes YYYY-MM-DDTHH:MM:SSZ, the
+    form the tool writes itself; any other time keeps its offset.
+    """
+    if isinstance(value, dict):
+        return {k: _dates_as_text(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_dates_as_text(v) for v in value]
+    if isinstance(value, datetime.datetime):
+        offset = value.utcoffset()
+        if offset is None or offset == datetime.timedelta(0):
+            if value.microsecond:
+                return value.replace(tzinfo=None).isoformat() + "Z"
+            return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return value.isoformat()
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    return value
 
 
 def _unexplained_readers(block):
@@ -120,12 +152,32 @@ class BlockRegistry:
         """Add a block to the registry.
 
         Args:
-            block: Dict with required keys: id, start, end, segment,
-                   data_complete, completed_at, sources, seams.
+            block: Dict. id, segment, start and end are required and refused
+                   when missing. data_complete, completed_at, sources and
+                   seams are expected too; a missing data_complete reads as
+                   False, which E6 refuses at consumption.
+
+        A date or time object (what YAML makes of an unquoted date) is stored
+        as ISO text, the same text a quoted date would have stored, so every
+        reader of the block sees text.
 
         Raises:
-            ValueError: If block ID already exists or segment is invalid.
+            ValueError: If a required field is missing, the block ID already
+                exists, or the segment is invalid.
         """
+        missing = [f for f in _REQUIRED_BLOCK_FIELDS
+                   if block.get(f) is None or block.get(f) == ""]
+        if missing:
+            raise ValueError(
+                "The block is missing {}: {}. A block needs an id, a segment "
+                "({}), and the start and end dates of its data. Add {} and "
+                "try again.".format(
+                    "a required field" if len(missing) == 1
+                    else "required fields",
+                    ", ".join(missing),
+                    ", ".join(sorted(_SEGMENT_ORDER)),
+                    "it" if len(missing) == 1 else "them"))
+
         block_id = block["id"]
         if block_id in self._blocks:
             raise ValueError("Block {} already exists".format(block_id))
@@ -138,7 +190,7 @@ class BlockRegistry:
                 )
             )
 
-        stored = copy.deepcopy(block)
+        stored = _dates_as_text(copy.deepcopy(block))
         stored.setdefault("consumed_by", [])
         self._blocks[block_id] = stored
         self._save()
@@ -220,7 +272,7 @@ class BlockRegistry:
                     raise ValueError(
                         "Block {} (segment {}) is already consumed by entry {}. "
                         "V-blocks are single-use per hypothesis "
-                        "(A7).".format(block_id, segment, consumption["entry_id"])
+                        "(E4).".format(block_id, segment, consumption["entry_id"])
                     )
             # Idempotent: if same entry already consumed, just return. An
             # acknowledgment arriving late is recorded rather than dropped —

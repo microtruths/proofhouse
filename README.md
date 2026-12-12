@@ -117,8 +117,8 @@ renders the verdict. It takes about a minute. Run it in an empty directory;
 the setup script refuses to overwrite anything.
 
 ```bash
-# Install from a clone. A plain `pip install "proofhouse[dev]"` works with
-# any pip. The editable install below, which makes edits to the tool take
+# Install from a clone. A plain `pip install "./proofhouse[dev]"` (a path
+# to the clone) works with any pip. The editable install below, which makes edits to the tool take
 # effect without reinstalling, needs pip 21.3 or newer. Check first; only if
 # yours is older, run `python -m pip install --upgrade pip`. The Python that
 # ships with macOS has pip 21.2.
@@ -167,13 +167,13 @@ problem with the demo:
 | `gate` | **FAIL**, exit 1 | -0.0276 against `> 0.05`, no interpretation. |
 | `report` | `BOUND`, `scoring: PINNED`, and "sensitivity sweep missing" | The verdict was recomputed from the recorded result and agrees, and the statistic was computed by code under the artifact's pin. The entry declares two benchmarks and the demo runs neither, so the memo says a single-benchmark number is not yet a finding. |
 | `verify` | 0 errors, 1 warning | The block ended in February 2024 and the entry was registered in 2026, so the data existed at registration. That is a holdout, not an embargo, and the warning says the claim rests on attestation. The date is the one `register` stamped, not one from the entry file, so a demo run on any day gives the same single warning. |
-| `status` | block `available`, `consumed_by=['H-2026-DEMO']`; `PENDING=['power_check=FLAGGED']` | `available` means the block's data is complete, not that it is unspent; `consumed_by` is the spend. The filled power check still shows under PENDING with its flag because the entry file is immutable and the fill lives in `.proofhouse/fills/`. Both wordings are backlog item D-13. |
+| `status` | block `data=complete SPENT consumed_by=['H-2026-DEMO']`; `PENDING=['power_check=FLAGGED']` | `data=complete` says the block's data is complete; `SPENT` says a hypothesis has used this single-use block, and `consumed_by` says which. The filled power check still shows under PENDING with its flag because the entry file is immutable and the fill lives in `.proofhouse/fills/`. |
 
 Run `python run_eval.py` a second time and the runner refuses before spending
 anything: this entry already recorded an eval run on that block, and a
 validation block is measured once per hypothesis. To see the recorded verdict
-again, `proofhouse gate H-2026-DEMO --replay` re-renders it as maintenance,
-outside the trial count. The tool will also not let a gate be re-rendered
+again, `proofhouse report H-2026-DEMO` prints it, and `proofhouse gate
+H-2026-DEMO --replay` re-renders it as maintenance, outside the trial count. The tool will also not let a gate be re-rendered
 after an amendment on data the first gate already saw. That rule is enforced
 at the gate, the [re-run lock](#amendments-and-the-re-run-lock) section
 explains it, and the walkthrough below shows it.
@@ -243,7 +243,7 @@ result having to be read out of prose.
 proofhouse/
   schema/          # Record types, validation, schema versioning
     models.py      # Entry schema with full field set
-    validate.py    # 6 enforced checks (E1–E6) + 17 validators (V1–V17)
+    validate.py    # 6 enforced checks (E1–E6) + 18 validators (V1–V18)
     versions.py    # SCHEMA_VERSION = 2 — v2 made sidedness and the FDR method required
   chain/           # Hash chain (no imports from core/)
     canonical.py   # Deterministic JSON serialization

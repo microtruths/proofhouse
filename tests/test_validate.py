@@ -588,3 +588,88 @@ class TestV17FeasibilityIsExecutable:
             validate_entry(entry, block_registry=_make_block_registry())
         except ValidationError as exc:
             assert "V-17" not in str(exc.value)
+
+
+class TestUnquotedValues:
+    """Values YAML reads as numbers with a decimal point, or as dates.
+
+    The hashed form refuses floats and cannot store date objects, so these
+    used to reach `register` as a traceback from the hashing code. They are
+    listed with the other refusals instead, every one at once, with the path
+    and the fix. Not a numbered rule: they were always refused, by the crash.
+    """
+
+    def test_floats_are_listed_with_their_paths(self):
+        entry = _make_valid_entry()
+        entry["mechanism"]["expected_effect_size"] = 0.5
+        entry["gate"]["criteria"]["g1"]["threshold"]["literal"] = 0.05
+        with pytest.raises(ValidationError) as exc:
+            validate_entry(entry, block_registry=_make_block_registry())
+        text = "\n".join(exc.value.errors)
+        assert "mechanism.expected_effect_size" in text
+        assert "gate.criteria.g1.threshold.literal" in text
+        assert '"0.05"' in text
+        assert '"0.5"' in text
+        assert not any(e.startswith("V-19") for e in exc.value.errors)
+
+    def test_list_positions_are_named(self):
+        entry = _make_valid_entry()
+        entry["feasibility"]["sleeve_range"] = ["100", 2000.5]
+        with pytest.raises(ValidationError) as exc:
+            validate_entry(entry, block_registry=_make_block_registry())
+        assert any("feasibility.sleeve_range[1]" in e
+                   for e in exc.value.errors)
+
+    def test_dates_and_times_are_listed(self):
+        import datetime as dt
+        entry = _make_valid_entry()
+        entry["created_utc"] = dt.datetime(2026, 8, 20, 14, 3, 11,
+                                           tzinfo=dt.timezone.utc)
+        entry["mechanism"]["expected_decay"] = dt.date(2026, 1, 1)
+        with pytest.raises(ValidationError) as exc:
+            validate_entry(entry, block_registry=_make_block_registry())
+        text = "\n".join(exc.value.errors)
+        assert "created_utc" in text
+        assert '"2026-08-20T14:03:11Z"' in text
+        assert "mechanism.expected_decay" in text
+        assert '"2026-01-01"' in text
+
+    def test_ints_bools_nulls_and_lists_are_not_flagged(self):
+        entry = _make_valid_entry()
+        entry["signal"]["parameters"] = {"k": 12, "flag": True}
+        entry["seam_acknowledged"] = False
+        entry["mechanism"]["expected_decay"] = None
+        entry["prior_art"] = []
+        validate_entry(entry, block_registry=_make_block_registry())
+
+    def test_helper_returns_nothing_for_a_clean_entry(self):
+        from proofhouse.schema.validate import unquoted_value_errors
+        assert unquoted_value_errors(_make_valid_entry()) == []
+
+
+class TestSleeveRangeMayBeLeftOut:
+    """V-12 holds for any value given; the field itself is optional."""
+
+    def test_template_default_does_not_fail_v12(self):
+        from proofhouse.schema.models import make_entry_template
+        entry = _make_valid_entry()
+        entry["feasibility"]["sleeve_range"] = (
+            make_entry_template()["feasibility"]["sleeve_range"])
+        validate_entry(entry, block_registry=_make_block_registry())
+
+    def test_left_out_or_null_passes(self):
+        entry = _make_valid_entry()
+        del entry["feasibility"]["sleeve_range"]
+        validate_entry(entry, block_registry=_make_block_registry())
+        entry["feasibility"]["sleeve_range"] = None
+        validate_entry(entry, block_registry=_make_block_registry())
+
+    @pytest.mark.parametrize("bad", [[], ["100"], ["1", "2", "3"], "100"])
+    def test_malformed_still_refused_and_says_it_may_be_left_out(self, bad):
+        entry = _make_valid_entry()
+        entry["feasibility"]["sleeve_range"] = bad
+        with pytest.raises(ValidationError) as exc:
+            validate_entry(entry, block_registry=_make_block_registry())
+        v12 = [e for e in exc.value.errors if e.startswith("V-12")]
+        assert v12
+        assert "leave it out" in v12[0]

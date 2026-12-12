@@ -521,7 +521,8 @@ def _refuse_second_eval(entry_id, validation_blocks, block_registry, ledger):
     ]
     if not single_use:
         return
-    for row in ledger.all_rows():
+    rows = ledger.all_rows()
+    for row in rows:
         if row.get("kind") != "eval" or row.get("registry_ref") != entry_id:
             continue
         touched = row.get("blocks_touched") or []
@@ -530,16 +531,28 @@ def _refuse_second_eval(entry_id, validation_blocks, block_registry, ledger):
             touched = [t for t in touched.split(",") if t]
         overlap = sorted(set(single_use) & set(touched))
         if overlap:
+            # Only suggest what works from here. `gate --replay` used to be
+            # suggested unconditionally, and after an amendment the re-run
+            # lock refuses it. `report` reads the recorded verdict with or
+            # without an amendment; with no verdict yet, `gate` renders one.
+            gated = any(r.get("kind") == "gate"
+                        and r.get("registry_ref") == entry_id for r in rows)
+            if gated:
+                next_step = ("To read the recorded verdict: proofhouse report "
+                             "{}.".format(entry_id))
+            else:
+                next_step = ("No verdict is recorded for it yet. To render "
+                             "one on that run: proofhouse gate {}.".format(
+                                 entry_id))
             raise ValueError(
                 "Entry {} already recorded eval run {} on validation block(s) "
                 "{}. A validation block is spent once per hypothesis (E4): a "
                 "second measurement on it is a re-test, and a gate on that "
                 "measurement would be a second verdict on data already "
-                "judged. Nothing was consumed or recorded. To re-render the "
-                "recorded verdict: proofhouse gate {} --replay. To change the "
+                "judged. Nothing was consumed or recorded. {} To change the "
                 "specification: file an amendment and validate on a block "
                 "that postdates it.".format(
-                    entry_id, row.get("run_id"), overlap, entry_id))
+                    entry_id, row.get("run_id"), overlap, next_step))
 
 
 def _create_eval_manifest(run_id, code_hash, data_hash, seed=None,

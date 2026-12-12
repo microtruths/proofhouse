@@ -339,7 +339,7 @@ def file_amendment(registry, amendment_log, entry_id, amended_entry,
     neither.
 
     ORDER MATTERS. The successor is registered FIRST, because registration is
-    the half that can legitimately refuse — it runs V1-V15, E1-E6 and the
+    the half that can legitimately refuse — it runs V1-V18, E1-E6 and the
     fresh-block requirement for invalidating amendments. Filing the record
     first would leave a governance record describing a change that was then
     rejected, which is worse than no record: it reads as though the change

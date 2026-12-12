@@ -54,8 +54,10 @@ class ReportRefused(Exception):
     D-3. Rendering both sides would make the report the place where a
     contradiction gets presented as a matter of opinion. Refusing, and saying
     WHICH SIDE MOVED, is the only reading that keeps the record decisive:
-    either the manifest changed under a chained digest, or the gate engine
-    now renders the same recorded numbers differently.
+    the manifest changed under a chained digest, or the entry no longer
+    hashes to the version the gate row recorded (a stored entry file edited
+    by hand), or the gate engine now renders the same recorded numbers
+    differently.
 
     A deliberate gate-engine change therefore needs a stated procedure —
     re-render and record a fresh verdict, or leave the historical one as
@@ -199,6 +201,27 @@ def _bound(entry, row, ledger, manifests_dir, block_registry, derived_inputs):
                             derived_inputs=derived_inputs)
 
     differences = _compare_outcomes(row, verdict)
+    recorded_entry = row.get("entry_hash")
+    current_entry = entry.get("hash")
+    if differences and recorded_entry and current_entry \
+            and recorded_entry != current_entry:
+        # THE ENTRY MOVED. The gate row records the hash of the entry version
+        # it was rendered against, and the entry read now hashes differently.
+        # The usual cause is a stored entry file edited by hand. Blaming the
+        # gate engine here sent people looking in the wrong place.
+        raise ReportRefused(
+            "REFUSED: recomputing gate row {}'s verdict from the SAME bound "
+            "result gives a different answer.\n  {}\n\nTHE SIDE THAT MOVED IS "
+            "THE ENTRY. Gate row {} was rendered against entry version {}. "
+            "The entry {} read now is version {}. The manifest matches the "
+            "digest recorded when it ran, so the numbers are unchanged; the "
+            "entry they are compared against is not. If the stored file "
+            "under .proofhouse/registry/ was edited, `proofhouse verify` "
+            "reports it: put the file back as it was registered (for "
+            "example from git). To change an entry, use `proofhouse "
+            "amend`.".format(
+                row.get("run_id"), "\n  ".join(differences), row.get("run_id"),
+                recorded_entry, entry.get("id"), current_entry))
     if differences:
         # THE ENGINE MOVED. The manifest matched its digest, so the numbers
         # are the recorded ones; re-rendering them produced a different
