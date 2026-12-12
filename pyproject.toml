@@ -3,22 +3,31 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "proofhouse"
-version = "0.1.0"
-description = "Personal research harness — makes it mechanically hard to fool yourself when testing hypotheses."
+# The install name is proofhouse-prereg because `proofhouse` on PyPI belongs
+# to an unrelated project. The module and the command are still `proofhouse`.
+name = "proofhouse-prereg"
+version = "0.2.0"
+description = "Pre-registration for experiments run by AI agents: rules fixed before data is read, every trial counted, validation data measured once."
 readme = "README.md"
 license = {text = "Apache-2.0"}
+# Runs on 3.7 and later. The test run on GitHub covers 3.9 to 3.14.
 requires-python = ">=3.7"
 authors = [
     {name = "microtruths"},
 ]
+keywords = ["preregistration", "experiments", "agents", "evaluation", "holdout", "multiple-testing", "reproducibility"]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
 ]
 dependencies = [
     "pyyaml>=6.0",
@@ -34,6 +43,7 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/microtruths/proofhouse"
 Repository = "https://github.com/microtruths/proofhouse"
+Issues = "https://github.com/microtruths/proofhouse/issues"
 
 [project.scripts]
 proofhouse = "proofhouse.cli.main:cli"

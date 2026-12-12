@@ -1,6 +1,54 @@
 # proofhouse
 
-Personal research harness — makes it mechanically hard to fool yourself when testing hypotheses.
+Pre-registration for experiments, built for the case where an AI agent runs them.
+
+You write down the claim and its pass mark before the data is read. proofhouse
+fixes that record so a later edit shows, counts every variant that gets tried,
+lets a held-out data set be measured once, and returns pass or fail against
+what was written.
+
+It is for anyone who tests many ideas against the same data and will be asked
+later how many they tried: people who let a coding agent run experiments,
+people comparing prompts or models on a test set, and people testing trading
+strategies.
+
+```bash
+pip install git+https://github.com/microtruths/proofhouse
+mkdir demo && cd demo
+proofhouse init
+proofhouse demo        # writes a small worked example into this directory
+```
+
+## What it looks like
+
+The [quick start](#quick-start) registers a toy hypothesis with a pass mark of
+0.05, measures it once on its validation data, and renders the verdict:
+
+```
+$ proofhouse gate H-2026-DEMO
+H-2026-DEMO  gate: g1
+  g1  panel_ic  -0.027586206896551779 > 0.05   FAIL
+verdict: FAIL
+```
+
+Measuring the same data again, as you might after a small change, is refused
+(the message is one long line; it is wrapped and shortened here):
+
+```
+$ python run_eval.py
+REFUSED: Entry H-2026-DEMO already recorded eval run R-000002 on validation
+block(s) ['demo-2024-01']. A validation block is spent once per hypothesis
+(E4): a second measurement on it is a re-test [...] Nothing was consumed or
+recorded.
+```
+
+A second example has nothing to do with trading. It compares a new prompt
+with the current one on a held-out test set, after three candidates were
+tried on a development set: `proofhouse demo --example prompts`.
+
+This is alpha software kept up by one person. It records what you declare and
+refuses the steps it can see; [what it can't do](#what-it-cant-do) is stated
+below, and [`BACKLOG.md`](BACKLOG.md) lists the known defects.
 
 ## For agents
 
@@ -68,21 +116,21 @@ quietly moving on leaves no trace, and no software catches that. It cannot stop 
 working outside it; the defence is only that the honest path is fast. And it will
 sometimes tell you a result is weaker than you thought. That isn't a malfunction.
 
-## What this is
+## What is in the box
 
-A research substrate that enforces declaration-time constraints on hypotheses. Registration
-either is or isn't well-formed; whether a hypothesis passes is decided separately, by a gate
-that reads only what was committed before the data was seen.
-
-**Phase 0 delivers:** record schema, hash chain, block registry, ledger, registry with 6
-enforced checks and its first schema validators, and CLI.
-
-**Phase 1 adds:** eval runner, p-values with declared sidedness, FDR control (BH / BY),
-the two-stage screening funnel, and the subperiod ledger.
-
-**Phase 2 adds:** the gate engine, amendments and the re-run lock, pending-field fills,
-cross-record verification, and the findings memo. Registration through verdict now runs
-end to end from the CLI.
+- **A registry of hypotheses.** Each entry is checked when it is registered,
+  hashed, and chained to the entry before it, so a later edit shows.
+- **A block registry.** A block is a span of data marked for exploration,
+  screening or validation. A validation block is spent once, by one
+  hypothesis.
+- **A ledger** that counts every run on each universe, exploration runs
+  included.
+- **An eval runner** that executes only the code file pinned at registration,
+  with p-values of a declared sidedness, false-discovery control (BH or BY)
+  and two-stage screening for a family of hypotheses.
+- **A gate** that renders the verdict from the registered rule and nothing
+  else, amendments that leave a numbered record, power checks, a `verify`
+  command that cross-checks every log, and a findings memo.
 
 ## Install
 
@@ -765,6 +813,33 @@ python -m pytest tests/ -v
 #   - an entry file's own earlier created_utc, accepted as the registration
 #     date, which hid a holdout behind a backdated claim
 ```
+
+## Related tools
+
+Other open tools work on the same problem. Each line below is how the
+project describes itself; we have not compared them feature by feature, so
+read their pages.
+
+- [Hard to Fool](https://arxiv.org/abs/2611.06607) (paper) and
+  [autonomous-quant-researcher](https://github.com/henryzhangpku/autonomous-quant-researcher)
+  (code): a bounded research loop for quantitative finance in which a
+  language model proposes trading hypotheses and trusted code decides
+  whether they hold.
+- [prereg](https://pypi.org/project/prereg/), part of
+  [reproducible-science](https://github.com/elliottower/reproducible-science):
+  command-line tools and a Claude Code plugin for preregistration, citation
+  verification and results provenance.
+- [preregister](https://github.com/daniel-debrun/preregister): a ledger for
+  machine-learning experiments. The repository was archived in December
+  2026.
+- [falsification-ledger](https://github.com/holdout-labs/falsification-ledger):
+  a hash-chained, append-only pre-registration ledger for research claims,
+  with falsification contracts and adjudication.
+
+What proofhouse puts together in one general tool: validation data declared
+as blocks that are each spent once across many hypotheses, trial counts kept
+per universe, verdicts rendered from the registered rule, and a guide
+written for agents.
 
 ## License
 
