@@ -1,0 +1,51 @@
+name: release
+
+# Builds the package when a version tag (v0.2.0, ...) is pushed and uploads
+# it to PyPI as `proofhouse-prereg`. No token is stored anywhere: PyPI
+# trusts this workflow file in this repository ("trusted publishing"), and
+# the `pypi` environment can require a person to approve each upload.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Run the suite
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pytest tests/ -q
+      - name: Build
+        run: |
+          python -m pip install build
+          python -m build
+      - uses: actions/upload-artifact@v5
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/proofhouse-prereg
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: python-package-distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
