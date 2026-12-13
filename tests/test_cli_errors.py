@@ -378,7 +378,12 @@ class TestReportNamesTheSideThatMoved(_Project):
         with open(path, "w") as fh:
             fh.write(text.replace("literal: '0.05'", "literal: '-0.5'"))
         result = self.refused("report", "H-2026-DEMO")
-        self.assertIn("THE SIDE THAT MOVED IS THE ENTRY", result.output)
+        # Since the December 2026 integrity fixes the edited file is refused
+        # when the entry is read, before any verdict is recomputed, and the
+        # refusal names the entry and its file.
+        self.assertIn("H-2026-DEMO", result.output)
+        self.assertIn("no longer matches the hash it was registered with",
+                      result.output)
         self.assertNotIn("GATE ENGINE", result.output)
 
 

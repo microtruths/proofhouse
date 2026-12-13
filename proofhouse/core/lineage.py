@@ -14,9 +14,9 @@ Two refusals close that route:
 
   1. An entry that declares no validation block, and whose line of descent
      has already measured data, cannot run a stage-2 eval or be gated.
-  2. A stage-2 eval whose data hash equals the data hash of a stage-2 eval
-     recorded by a measured ancestor is refused, even under a fresh block
-     name.
+  2. A stage-2 eval whose data hash, or whose values hash, equals the one
+     recorded by a measured ancestor's stage-2 eval is refused, even under a
+     fresh block name.
 
 A MEASURED ANCESTOR is an entry reachable through `depends_on`, at any
 depth, with a `gate` row or a stage-2 `eval` row in the ledger. An eval row
@@ -24,9 +24,12 @@ with no stage counts as stage 2, the conservative reading the ledger
 already uses. Stage-1 rows, `subperiod` rows and `maintenance` rows do not
 make an ancestor measured.
 
-THE LIMIT. The tool compares hashes. Changing one byte of a file gives a new
-hash, so this closes the careless route and the tempting one, not a
-determined one.
+THE LIMIT. The tool compares two hashes: one of the file's text, and one of
+its values (adapters.csv_adapter.values_hash), so the same numbers typed
+differently are caught. Changing any one value, or dropping a row, still
+gives new hashes, and nothing ties a block's name to a file. This closes the
+careless route and the tempting one, not a determined one. Rows written
+before the values hash existed are compared on the text hash alone.
 
 Both refusals are reads. They run before any block is consumed and before
 any ledger row or manifest is written, so a refused run costs nothing.
@@ -88,24 +91,42 @@ def _describe(rows):
                      for entry_id, runs in sorted(by_entry.items()))
 
 
-def same_data_rows(measured, data_hash):
-    """The ancestors' stage-2 eval rows that recorded this data hash."""
-    if not data_hash:
-        return []
-    return [r for r in measured
-            if r.get("kind") == "eval" and r.get("data_hash") == data_hash]
+def same_data_rows(measured, data_hash, data_values_hash=None):
+    """The ancestors' stage-2 eval rows that recorded the same data.
+
+    The same data means the same text hash, or the same values hash. A row
+    from before the values hash existed has none and is compared on the
+    text hash alone.
+    """
+    def same(row):
+        if data_hash and row.get("data_hash") == data_hash:
+            return True
+        return bool(data_values_hash
+                    and row.get("data_values_hash") == data_values_hash)
+
+    return [r for r in measured if r.get("kind") == "eval" and same(r)]
 
 
-def refuse_remeasure(entry, data_hash, ledger_rows, registry=None):
+def _hashes(data_hash, data_values_hash):
+    """'data hash X' or 'data hash X (values hash Y)'."""
+    if data_values_hash:
+        return "data hash {} (values hash {})".format(
+            data_hash, data_values_hash)
+    return "data hash {}".format(data_hash)
+
+
+def refuse_remeasure(entry, data_hash, ledger_rows, registry=None,
+                     data_values_hash=None):
     """Refuse a stage-2 eval that would re-measure the line's data.
 
     Called by `run_eval` for every stage-2 run, after the data hash is known
-    and before any block is consumed.
+    and before any block is consumed. `data_values_hash` is the adapter's
+    hash of the values, when it has one; either hash matching refuses.
 
     Raises:
         RemeasureRefused: The entry declares no validation block and its line
-            has measured data, or the data hash equals the one an ancestor's
-            stage-2 eval recorded.
+            has measured data, or the data hash or values hash equals the
+            one an ancestor's stage-2 eval recorded.
     """
     entry_id = entry.get("id")
     blocks = list(entry.get("validation_blocks") or [])
@@ -125,19 +146,22 @@ def refuse_remeasure(entry, data_hash, ledger_rows, registry=None):
             "it with `proofhouse explore`; both count as trials.".format(
                 entry_id, _describe(measured), entry_id))
 
-    same = same_data_rows(measured, data_hash)
+    same = same_data_rows(measured, data_hash, data_values_hash)
     if same:
         raise RemeasureRefused(
-            "Entry {} would record data hash {}, and its line of descent "
-            "already measured the same data at stage 2: {}. A new block name "
-            "over the same data is still the same data, so a verdict on it "
-            "would be a second look at data the line already judged. Nothing "
-            "was consumed or recorded; block(s) {} remain unspent. Validate on "
-            "data the line has not measured. If this file also holds data "
-            "the line has not measured, give the run a file that holds only "
-            "the new block's data: the tool compares whole files, and "
-            "cannot see which part of one a run reads.".format(
-                entry_id, data_hash, _describe(same), blocks))
+            "Entry {} would record {}, and its line of descent already "
+            "measured the same data at stage 2: {}. The tool compares a hash "
+            "of the file's text and a hash of its values, and one of them "
+            "matches. A new block name over the same data is still the same "
+            "data, so a verdict on it would be a second look at data the line "
+            "already judged. Nothing was consumed or recorded; block(s) {} "
+            "remain unspent. Validate on data the line has not measured. If "
+            "this file also holds data the line has not measured, give the "
+            "run a file that holds only the new block's data: the tool "
+            "compares whole files, and cannot see which part of one a run "
+            "reads.".format(
+                entry_id, _hashes(data_hash, data_values_hash),
+                _describe(same), blocks))
 
 
 def refuse_unbound_gate(entry, eval_row, ledger_rows, registry=None):
@@ -149,7 +173,7 @@ def refuse_unbound_gate(entry, eval_row, ledger_rows, registry=None):
     Raises:
         RemeasureRefused: The entry declares no validation block and its line
             has measured data, or the source eval recorded the same data hash
-            as an ancestor's stage-2 eval.
+            or values hash as an ancestor's stage-2 eval.
     """
     entry_id = entry.get("id")
     blocks = list(entry.get("validation_blocks") or [])
@@ -168,12 +192,15 @@ def refuse_unbound_gate(entry, eval_row, ledger_rows, registry=None):
                 entry_id, _describe(measured), eval_row.get("run_id"),
                 entry_id))
 
-    same = same_data_rows(measured, eval_row.get("data_hash"))
+    same = same_data_rows(measured, eval_row.get("data_hash"),
+                          eval_row.get("data_values_hash"))
     if same:
         raise RemeasureRefused(
-            "Eval run {} of entry {} recorded data hash {}, and its line of "
-            "descent already measured the same data at stage 2: {}. A verdict "
-            "on it would be a second look at data the line already judged. No "
+            "Eval run {} of entry {} recorded {}, and its line of descent "
+            "already measured the same data at stage 2: {}. A verdict on it "
+            "would be a second look at data the line already judged. No "
             "verdict was rendered or recorded.".format(
-                eval_row.get("run_id"), entry_id, eval_row.get("data_hash"),
+                eval_row.get("run_id"), entry_id,
+                _hashes(eval_row.get("data_hash"),
+                        eval_row.get("data_values_hash")),
                 _describe(same)))

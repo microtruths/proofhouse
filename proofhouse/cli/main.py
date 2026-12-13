@@ -394,6 +394,42 @@ def explore(universe, blocks_touched, stats_scored, kind, outcome):
     click.echo("Logged {} run on universe '{}'. Trial count: {}".format(
         kind, universe, count
     ))
+    for note in _explore_block_notes(root, blocks_touched):
+        click.echo(note)
+
+
+_HELD_BACK_SEGMENTS = {"V": "validation", "R": "reserve"}
+
+
+def _explore_block_notes(root, blocks_touched):
+    """One note per named block that is held back, or that does not exist.
+
+    Shown, never refused: a run often names a block only to mark the span
+    it covered. Values are split on commas, as some ledgers store them.
+    """
+    from proofhouse.core.ledger import block_ids_touched
+
+    block_ids = block_ids_touched({"blocks_touched": list(blocks_touched)})
+    if not block_ids:
+        return []
+    block_reg = _get_block_registry(root)
+    notes = []
+    for block_id in block_ids:
+        try:
+            segment = block_reg.get_block(block_id).get("segment")
+        except KeyError:
+            notes.append(
+                "note: {} is not in the block registry. The run was logged "
+                "with the name as given; `proofhouse blocks list` shows the "
+                "blocks there are.".format(block_id))
+            continue
+        if segment in _HELD_BACK_SEGMENTS:
+            notes.append(
+                "note: {} is a {} block: this run is now on record as having "
+                "touched it. `verify` and `report` will say so for any later "
+                "validation run on it.".format(
+                    block_id, _HELD_BACK_SEGMENTS[segment]))
+    return notes
 
 
 @cli.command()
@@ -545,6 +581,27 @@ def _registry(root):
                     block_registry=_get_block_registry(root))
 
 
+def _refuse_if_edited(registry, entry_id):
+    """Stop with one line if this entry, or one it descends from, was edited.
+
+    A command that acts on an entry reads its words: the gate its
+    thresholds, the report its prose, amend its fields. A stored file
+    edited by hand after registration no longer says what was registered,
+    and an edited ancestor can change which line of descent the checks
+    read. A missing entry is left to the caller, which has its own message.
+    """
+    from proofhouse.core.registry import EntryEdited
+
+    try:
+        entry = registry.get_entry(entry_id)
+        for ancestor_id in sorted(registry.ancestor_ids(entry)):
+            registry.get_entry(ancestor_id)
+    except KeyError:
+        return
+    except EntryEdited as exc:
+        raise click.ClickException(str(exc))
+
+
 def _amendment_log(root):
     from proofhouse.core.amend import AmendmentLog
     return AmendmentLog(
@@ -625,6 +682,7 @@ def gate(entry_id, source_run, replay):
 
     root = _get_root()
     registry = _registry(root)
+    _refuse_if_edited(registry, entry_id)
     try:
         entry = registry.get_entry(entry_id)
     except KeyError:
@@ -665,6 +723,9 @@ def gate(entry_id, source_run, replay):
             # The whole line of descent, so a successor cannot be gated on
             # data an ancestor at any depth already measured.
             registry=registry,
+            # The eval script usually ran on the registered entry, not on
+            # this composed one, so its hash is accepted too.
+            registered_entry_hash=entry.get("hash"),
         )
     except RemeasureRefused as exc:
         raise click.ClickException(str(exc))
@@ -749,6 +810,7 @@ def screen(entry_ids, fdr_q, screen_stage, source_run_pairs):
 
     entries = []
     for entry_id in entry_ids:
+        _refuse_if_edited(registry, entry_id)
         try:
             entries.append(registry.get_entry(entry_id))
         except KeyError:
@@ -841,8 +903,10 @@ def fill(entry_id, field):
     )
 
     root = _get_root()
+    registry = _registry(root)
+    _refuse_if_edited(registry, entry_id)
     try:
-        entry = _registry(root).get_entry(entry_id)
+        entry = registry.get_entry(entry_id)
     except KeyError:
         raise click.ClickException("No such entry: {}".format(entry_id))
 
@@ -902,6 +966,7 @@ def report(entry_id):
 
     root = _get_root()
     registry = _registry(root)
+    _refuse_if_edited(registry, entry_id)
     try:
         entry = registry.get_entry(entry_id)
     except KeyError:
@@ -920,6 +985,9 @@ def report(entry_id):
             _ledger(root),
             _manifests_dir(root),
             block_registry=_get_block_registry(root),
+            # So the memo lists failed runs by the entries this one descends
+            # from, not only its own.
+            ancestor_ids=sorted(registry.ancestor_ids(entry)),
         )
     except (ReportRefused, ProvenanceRefused) as exc:
         raise click.ClickException(str(exc))
@@ -953,8 +1021,12 @@ def verify(catalog):
     """Full integrity check across every log, not just the chains.
 
     Also warns on a verdict whose eval spent no validation block, on one
-    that re-measured data its own line of descent had already measured, and
-    on the same data measured at stage 2 by unrelated entries.
+    that re-measured data its own line of descent had already measured, on
+    the same data (by text or by values) measured at stage 2 by unrelated
+    entries, on a run that failed after spending its blocks, on a validation
+    block read with no row or note saying so, on a validation run on blocks
+    that explore runs logged first, and on two held-back blocks over the
+    same dates and source.
 
     Time checks read registered_utc (created_utc for records from before
     schema version 3). Warns on a holdout, on a retro-filed entry whose
@@ -1050,10 +1122,12 @@ def amend(entry_id, amended_file, rationale, impact):
 
     root = _get_root()
     amended = _read_yaml_mapping(amended_file)
+    registry = _registry(root)
+    _refuse_if_edited(registry, entry_id)
 
     try:
         registered, record = file_amendment(
-            registry=_registry(root),
+            registry=registry,
             amendment_log=_amendment_log(root),
             entry_id=entry_id,
             amended_entry=amended,

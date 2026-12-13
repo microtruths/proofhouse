@@ -380,7 +380,8 @@ class TestHonestPathsStillWork:
                      block_registry=proj.blocks(), ledger=proj.ledger(),
                      stage=2, score_fn=broken, manifests_dir=proj.manifests,
                      registry=proj.registry())
-        assert proj.rows() == []
+        # A failed row since December 2026; it is not a measurement.
+        assert [r["kind"] for r in proj.rows()] == ["failed"]
         run = proj.eval("H-E")
         assert proj.rows()[-1]["run_id"] == run.run_id
 

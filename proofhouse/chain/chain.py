@@ -47,6 +47,24 @@ def build_chain(records):
     return chained
 
 
+def check_record_hash(record):
+    """Whether one record still matches the hash it carries.
+
+    The per-record half of verify_chain, on its own so that a reader of a
+    single record (the registry handing out one entry) applies exactly the
+    rule `verify` applies to every record.
+
+    Args:
+        record: A chained record dict.
+
+    Returns:
+        Tuple of (ok: bool, stored_hash, recomputed_hash).
+    """
+    expected_hash = content_hash(record)
+    stored_hash = record.get("hash")
+    return stored_hash == expected_hash, stored_hash, expected_hash
+
+
 def verify_chain(records):
     """Verify the integrity of a hash chain.
 
@@ -66,9 +84,8 @@ def verify_chain(records):
 
     for i, rec in enumerate(records):
         # Check 1: hash integrity
-        expected_hash = content_hash(rec)
-        stored_hash = rec.get("hash")
-        if stored_hash != expected_hash:
+        ok, stored_hash, expected_hash = check_record_hash(rec)
+        if not ok:
             errors.append({
                 "index": i,
                 "kind": "hash_mismatch",

@@ -45,7 +45,10 @@ derives depends on the trial count.
 
 - **Entries are immutable and hash-chained.** Every file under
   `.proofhouse/registry/` carries `hash` and `prev`. Never edit one in place.
-  Doing so orphans every later entry and `verify` will say so. All change
+  Doing so orphans every later entry, `verify` will say so, and `gate`,
+  `report`, `fill`, `amend`, `screen` and the eval scripts refuse that entry
+  and its descendants until the file is restored (`git checkout -- <file>`).
+  A gate also refuses an entry other than the version its eval ran on. All change
   goes through `proofhouse amend`, which writes a numbered amendment record
   (the diff, a rationale, an impact statement) and registers a successor
   entry with a new id, together or not at all.
@@ -60,11 +63,22 @@ derives depends on the trial count.
 - **A successor cannot re-measure its line's data.** Once an ancestor at any
   depth has a gate row or a stage-2 eval row, a successor with
   `validation_blocks: []` cannot run a stage-2 eval or be gated, and a
-  stage-2 eval whose data hash matches that ancestor's is refused even under
-  a fresh block name. A successor with no block is a record of the change,
-  not a route to a verdict. The tool compares hashes, so changing one byte
-  of a file gets past it; that is the limit of what the tool can see, not a
-  route to use.
+  stage-2 eval whose data hash or values hash matches that ancestor's is
+  refused even under a fresh block name. A successor with no block is a
+  record of the change, not a route to a verdict. The tool compares two
+  hashes, of the file's text and of its values, so the same numbers typed
+  differently are caught; changing one value or dropping a row gets past
+  it. That is the limit of what the tool can see, not a route to use.
+- **A run that fails after spending its block is recorded.** `run_eval`
+  appends a `failed` row, counted as one trial, then re-raises; an artifact
+  that calls `sys.exit()` is recorded the same way. It is not a
+  measurement: repair and run again. A failed run on a crashed artifact
+  still counts after the successor that repairs it, and the successor's
+  `report` lists it.
+- **`explore --blocks-touched` on a validation or reserve block is
+  recorded, not refused.** `explore` prints a note, and `verify` and
+  `report` name those runs for any later validation run on the block. Name
+  only blocks a run actually covered, and say in `--outcome` what it read.
 - **The tool stamps the registration date.** `register` writes
   `registered_utc` into the hashed record. Never put `registered_utc` in an
   entry file: `register` refuses it. `created_utc` is the date the entry

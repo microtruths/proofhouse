@@ -45,6 +45,7 @@ from proofhouse.core.gate import evaluate_gate
 from proofhouse.core.gate_run import (ProvenanceRefused, foreclosure_advisory,
                                       load_bound_result,
                                       statistics_from_result)
+from proofhouse.core.ledger import explored_before
 from proofhouse.core.manifest import latest_manifest_for
 
 
@@ -67,7 +68,7 @@ class ReportRefused(Exception):
 
 
 def bind_verdict(entry, ledger, manifests_dir, block_registry=None,
-                 derived_inputs=None):
+                 derived_inputs=None, ancestor_ids=None):
     """Recover the RECORDED verdict, recompute it, and refuse on disagreement.
 
     `report` used to ignore the gate row entirely and re-derive a verdict
@@ -105,7 +106,7 @@ def bind_verdict(entry, ledger, manifests_dir, block_registry=None,
 
     if row is not None and row.get("source_eval_run_id") and row.get("criteria"):
         return _bound(entry, row, ledger, manifests_dir, block_registry,
-                      derived_inputs)
+                      derived_inputs, ancestor_ids)
 
     # LEGACY, AND SAID SO. R-000013 has no source run and no criterion
     # outcomes; there is nothing to compare a recomputation against, so the
@@ -177,7 +178,8 @@ def _latest_gate_row(ledger, entry_id):
     return replays[-1] if replays else None
 
 
-def _bound(entry, row, ledger, manifests_dir, block_registry, derived_inputs):
+def _bound(entry, row, ledger, manifests_dir, block_registry, derived_inputs,
+           ancestor_ids=None):
     """The bound path: digests checked, verdict recomputed, sides compared."""
     source_id = row.get("source_eval_run_id")
     try:
@@ -253,7 +255,39 @@ def _bound(entry, row, ledger, manifests_dir, block_registry, derived_inputs):
     blocks = _blocks_provenance(entry.get("id"), eval_row, block_registry)
     if blocks is not None:
         provenance["blocks"] = blocks
+    failed = _failed_before(entry.get("id"), eval_row, ledger, ancestor_ids)
+    if failed:
+        provenance["failed_runs"] = failed
+    explore_ids, shared = explored_before(ledger.all_rows(), eval_row)
+    if explore_ids:
+        provenance["explored_before"] = {"runs": explore_ids,
+                                         "blocks": shared}
     return verdict, results, provenance
+
+
+def _rows_before(eval_row, ledger):
+    """The ledger rows written before this eval row, in order."""
+    rows = ledger.all_rows()
+    for index, row in enumerate(rows):
+        if row.get("run_id") == (eval_row or {}).get("run_id"):
+            return rows[:index]
+    return []
+
+
+def _failed_before(entry_id, eval_row, ledger, ancestor_ids=None):
+    """Failed runs recorded before this entry's eval run, as "run (by entry)".
+
+    By the entry itself, and by any entry it descends from when the caller
+    supplies them: a successor registered to repair a run that broke is a
+    later attempt at the same question. Each failed run spent the blocks it
+    names, broke before a result was recorded, and was counted as a trial.
+    The memo lists them so a verdict reached on a later attempt does not
+    read as a first attempt.
+    """
+    line = {entry_id} | set(ancestor_ids or ())
+    return ["{} (by {})".format(r.get("run_id"), r.get("registry_ref"))
+            for r in _rows_before(eval_row, ledger)
+            if r.get("kind") == "failed" and r.get("registry_ref") in line]
 
 
 def _blocks_provenance(entry_id, eval_row, block_registry):
@@ -760,6 +794,20 @@ def render_text(report):
                     for block_id, segment in blocks["reads"])))
         else:
             add("  No block records a read by {}.".format(report["entry_id"]))
+    failed_runs = prov.get("failed_runs")
+    if failed_runs:
+        add("failed runs: {} run(s) by {} or an entry it descends from "
+            "failed before the eval run this verdict rests on: {}. Each "
+            "spent its blocks and broke before a result was recorded, and "
+            "each was counted as a trial.".format(
+                len(failed_runs), report["entry_id"], ", ".join(failed_runs)))
+    explored = prov.get("explored_before")
+    if explored:
+        add("explored: exploration run(s) {} are logged as having touched "
+            "block(s) {} before this verdict's eval used them for "
+            "validation. What was read is in those rows' outcome "
+            "text.".format(", ".join(explored["runs"]),
+                           ", ".join(explored["blocks"])))
 
     add("\n--- Gate ---")
     add("combination: {}".format(report["combination"]))

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 import yaml
 
-from proofhouse.chain.chain import verify_chain
+from proofhouse.chain.chain import check_record_hash, verify_chain
 from proofhouse.chain.hashing import content_hash
 from proofhouse.core.blocks import _SINGLE_USE_SEGMENTS
 from proofhouse.schema.validate import validate_entry, ValidationError
@@ -55,6 +55,14 @@ def supplied_stamp_refusal(value):
     )
 
 
+class EntryEdited(ValueError):
+    """A stored entry no longer matches the hash it was registered with.
+
+    A ValueError, so a caller that already prints the runner's refusals
+    prints this one too rather than crashing.
+    """
+
+
 class Registry:
     """Append-only registry of hypothesis entries.
 
@@ -73,6 +81,7 @@ class Registry:
         self._block_registry = block_registry
         self._entries = {}  # id -> entry dict
         self._chain = []  # ordered list of entries
+        self._paths = {}  # id -> the file the entry was read from
 
         if os.path.exists(registry_dir):
             self._load()
@@ -97,6 +106,8 @@ class Registry:
                 entry_hash = entry.get("hash")
                 if entry_hash:
                     all_entries[entry_hash] = entry
+                    if entry.get("id"):
+                        self._paths[entry["id"]] = path
 
         if not all_entries:
             return
@@ -234,8 +245,18 @@ class Registry:
             ValidationError: If any check fails, or the entry supplies its
                 own registered_utc.
             ValueError: If the entry ID already exists.
+            EntryEdited: If the stored file of an entry this one descends
+                from no longer matches its hash.
         """
         entry = copy.deepcopy(entry)
+
+        # A successor is checked against its parents (which fields changed,
+        # which blocks they spent). A parent whose stored file was edited
+        # by hand would make those checks compare against words that were
+        # never registered, so every ancestor is read through the hash
+        # check first. Nothing has been written yet.
+        for ancestor_id in sorted(self.ancestor_ids(entry)):
+            self.get_entry(ancestor_id)
 
         # registered_utc is the tool's record of when the entry arrived. A
         # value from the file would be a claim, and created_utc already
@@ -486,18 +507,54 @@ class Registry:
         # Update in-memory state
         self._chain.append(entry)
         self._entries[entry["id"]] = entry
+        self._paths[entry["id"]] = path
 
         return entry
 
-    def get_entry(self, entry_id):
-        """Get an entry by ID.
+    def get_entry(self, entry_id, check_hash=True):
+        """Get an entry by ID, checked against the hash it carries.
+
+        The check is the one `verify` applies to every record in the chain,
+        applied to this one record. Without it a stored file edited by hand
+        was handed to the gate and the report as though it were the
+        registered entry, and only `verify` noticed.
+
+        Args:
+            entry_id: The entry's id.
+            check_hash: Leave True. False is for the few readers that must
+                read an edited registry in order to report on it.
 
         Raises:
             KeyError: If not found.
+            EntryEdited: If the stored entry no longer matches its hash.
         """
         if entry_id not in self._entries:
             raise KeyError("Entry not found: {}".format(entry_id))
-        return copy.deepcopy(self._entries[entry_id])
+        entry = self._entries[entry_id]
+        if check_hash:
+            ok, stored, _ = check_record_hash(entry)
+            if not ok:
+                raise EntryEdited(self._edited_message(entry_id, stored))
+        return copy.deepcopy(entry)
+
+    def _edited_message(self, entry_id, stored_hash):
+        """The refusal for an entry whose stored file was edited."""
+        path = self._paths.get(entry_id) or os.path.join(
+            self._dir, "{}.yaml".format(entry_id))
+        shown = path
+        try:
+            relative = os.path.relpath(path)
+            if not relative.startswith(os.pardir):
+                shown = relative
+        except ValueError:
+            pass        # Windows: another drive. The full path will do.
+        return (
+            "Entry {} cannot be used: its stored file {} no longer matches "
+            "the hash it was registered with ({}), so it was changed after "
+            "registration. Nothing was recorded. Restore the file from "
+            "version control (git checkout -- {}), and make any change to "
+            "an entry with `proofhouse amend`, which registers a successor "
+            "and leaves a record.".format(entry_id, shown, stored_hash, shown))
 
     def list_entries(self):
         """Return all entries in chain order."""

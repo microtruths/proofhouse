@@ -57,6 +57,11 @@ def main():
         print("{} is not registered. Run `proofhouse register "
               "hypothesis.yaml` first.".format(ENTRY_ID))
         return 1
+    except ValueError as exc:
+        # The stored entry file no longer matches the hash it was
+        # registered with. Nothing was spent or recorded.
+        print("REFUSED: {}".format(exc))
+        return 1
 
     # Columns item_id, score_a, score_b. The adapter checks the whole file
     # here, before the runner spends anything.
@@ -85,8 +90,10 @@ def main():
             registry=registry,
         )
     except ValueError as exc:
-        # A refusal, not a crash: the runner checked something before
-        # spending anything, and the message says what and what to do.
+        # A refusal or a failure, printed rather than crashed on. A refusal
+        # before the block is spent records nothing. A run that fails after
+        # the block is spent is recorded as a failed run and counted as a
+        # trial. The message says what happened and what to do.
         print("REFUSED: {}".format(exc))
         return 1
 

@@ -29,6 +29,8 @@ import os
 from datetime import date, datetime, timedelta, timezone
 
 from proofhouse.core.amend import check_amendment_ordering
+from proofhouse.core.blocks import _SINGLE_USE_SEGMENTS
+from proofhouse.core.ledger import block_ids_touched, explored_before
 from proofhouse.core.lineage import is_measurement, same_data_rows
 from proofhouse.core.manifest import manifest_digest, result_digest
 from proofhouse.core.registry import registration_time
@@ -66,7 +68,7 @@ class Finding:
     Attributes:
         check: Which check produced it ('chain', 'schema', 'blocks',
             'runnable', 'temporal', 'ordering', 'references', 'manifests',
-            'scoring', 'lineage', 'data').
+            'scoring', 'lineage', 'data', 'ledger', 'exploration').
         severity: 'error', 'warning', or 'unverifiable'. Only errors fail
             the verify; see UNVERIFIABLE above for why the third class is
             not one of the first two.
@@ -147,6 +149,9 @@ def verify_all(registry=None, ledger=None, amendment_log=None,
     _check_ordering(entries, ledger, amendment_log, fill_log, findings)
     _check_manifests(by_id, ledger, manifests_dir, block_registry, findings)
     _check_remeasured(entries, ledger, findings)
+    _check_failed_runs(ledger, block_registry, findings)
+    _check_explored_before_validation(ledger, findings)
+    _check_overlapping_held_back_blocks(block_registry, findings)
 
     ok = not any(f.severity == "error" for f in findings)
     return ok, findings
@@ -742,10 +747,10 @@ def _check_remeasured(entries, ledger, findings):
       data    — a verdict resting on an eval that spent no validation block,
                 where the entry has no measured ancestor (not repeated for a
                 verdict the lineage finding already covers)
-      data    — the same data hash on stage-2 eval rows of two entries that
-                are not in one line of descent. Two honest entries can share
-                a file while validating on different date ranges inside it,
-                which is why it only warns.
+      data    — the same data hash, or the same values hash, on stage-2
+                eval rows of two entries that are not in one line of descent.
+                Two honest entries can share a file while validating on
+                different date ranges inside it, which is why it only warns.
     """
     if ledger is None:
         return
@@ -767,18 +772,19 @@ def _check_remeasured(entries, ledger, findings):
         source_id = source.get("run_id")
         spent = _touched(row) or _touched(source)
         data_hash = (source or row).get("data_hash")
+        values_hash = (source or row).get("data_values_hash")
 
         lineage = ancestors.get(entry_id, set())
         measured = [r for r in rows[:index]
                     if r.get("registry_ref") in lineage and is_measurement(r)]
-        same = same_data_rows(measured, data_hash)
+        same = same_data_rows(measured, data_hash, values_hash)
 
         if measured and (not spent or same):
             if spent:
                 opening = (
                     "verdict for {} rests on eval run {}, which spent block(s) "
-                    "{} but recorded the same data hash as {}. The block name "
-                    "is new and the data is not.".format(
+                    "{} but recorded the same data hash or values hash as {}. "
+                    "The block name is new and the data is not.".format(
                         entry_id, source_id, spent, _runs(same)))
             else:
                 opening = (
@@ -788,7 +794,7 @@ def _check_remeasured(entries, ledger, findings):
                         entry_id, source_id, _runs(measured)))
                 if same:
                     opening += (" That eval also recorded the same data hash "
-                                "as {}.".format(_runs(same)))
+                                "or values hash as {}.".format(_runs(same)))
             findings.append(Finding(
                 "lineage", "warning", run_id,
                 "{} This verdict re-measured data its own line had already "
@@ -801,35 +807,187 @@ def _check_remeasured(entries, ledger, findings):
                 "rests on. The entry's own text is the only statement of its "
                 "grade.".format(entry_id, source_id)))
 
-    # The same data measured at stage 2 by entries outside one line.
+    # The same data measured at stage 2 by entries outside one line, by the
+    # text hash or by the values hash. One warning per pair of entries.
     first_by_hash = {}
     reported = set()
     for row in rows:
         if row.get("kind") != "eval" or not is_measurement(row):
             continue
-        data_hash = row.get("data_hash")
         entry_id = row.get("registry_ref")
-        if not data_hash or not entry_id:
+        if not entry_id:
             continue
-        seen = first_by_hash.setdefault(data_hash, {})
-        for other_id, other_row in sorted(seen.items()):
-            if other_id == entry_id or (other_id, entry_id) in reported:
+        keys = [("data", row.get("data_hash")),
+                ("values", row.get("data_values_hash"))]
+        for which, value in keys:
+            if not value:
                 continue
-            if (other_id in ancestors.get(entry_id, set())
-                    or entry_id in ancestors.get(other_id, set())):
+            seen = first_by_hash.setdefault((which, value), {})
+            for other_id, other_row in sorted(seen.items()):
+                if other_id == entry_id or (other_id, entry_id) in reported:
+                    continue
+                if (other_id in ancestors.get(entry_id, set())
+                        or entry_id in ancestors.get(other_id, set())):
+                    continue
+                reported.add((other_id, entry_id))
+                findings.append(Finding(
+                    "data", "warning", row.get("run_id", "?"),
+                    "eval run {} ({}) and eval run {} ({}) recorded the same "
+                    "data at stage 2 (the same {} hash), and the two entries "
+                    "are not in one line of descent. Two entries can share a "
+                    "file honestly, for example by validating on different "
+                    "date ranges inside it; if these did not, the later run "
+                    "measured data the earlier one had already "
+                    "measured.".format(
+                        other_row.get("run_id"), other_id,
+                        row.get("run_id"), entry_id, which)))
+            seen.setdefault(entry_id, row)
+
+
+# Row kinds that record a run reading the blocks it names. A subperiod run
+# goes through the same runner and spends the same blocks as an eval run.
+_READ_RECORDING_KINDS = frozenset({"eval", "gate", "failed", "subperiod"})
+
+
+def _check_failed_runs(ledger, block_registry, findings):
+    """Runs that failed after spending a block, recorded and unrecorded.
+
+    Two warnings, never errors: the ledger and the block registry are
+    append-only in effect, so an error here could never be cleared.
+
+      ledger — a `failed` row: a run spent its blocks, read the data, and
+               broke before a result was recorded. It is counted as a trial;
+               the warning says so where a reader of `verify` will see it.
+      blocks — a validation block that records consumption by an entry, with
+               no eval, gate or failed row by that entry naming the block
+               and no consumption note for the entry. Before failed runs
+               were recorded, that is what a run that crashed after spending
+               the block left behind.
+    """
+    if ledger is None:
+        return
+    rows = ledger.all_rows()
+
+    for row in rows:
+        if row.get("kind") != "failed":
+            continue
+        findings.append(Finding(
+            "ledger", "warning", row.get("run_id", "?"),
+            "run {} by {} failed after spending block(s) {} ({}). Nothing "
+            "was measured and no result was recorded; it is counted as one "
+            "trial on universe {}. The entry may run again after a "
+            "repair.".format(
+                row.get("run_id"), row.get("registry_ref"),
+                block_ids_touched(row) or "none", row.get("outcome"),
+                row.get("universe"))))
+
+    if block_registry is None:
+        return
+    recorded = set()
+    for row in rows:
+        if row.get("kind") in _READ_RECORDING_KINDS:
+            for block_id in block_ids_touched(row):
+                recorded.add((row.get("registry_ref"), block_id))
+
+    for block in block_registry.list_blocks():
+        if block.get("segment") not in _SINGLE_USE_SEGMENTS:
+            continue
+        block_id = block.get("id", "?")
+        explained = {n.get("entry_id")
+                     for n in block.get("consumption_notes") or []}
+        ack = block.get("promotion_acknowledgment") or {}
+        explained |= set(ack.get("prior_consumption") or [])
+        for consumption in block.get("consumed_by") or []:
+            entry_id = consumption.get("entry_id")
+            if (entry_id, block_id) in recorded or entry_id in explained:
                 continue
-            reported.add((other_id, entry_id))
             findings.append(Finding(
-                "data", "warning", row.get("run_id", "?"),
-                "eval run {} ({}) and eval run {} ({}) recorded the same data "
-                "hash at stage 2, and the two entries are not in one line of "
-                "descent. Two entries can share a file honestly, for example "
-                "by validating on different date ranges inside it; if these "
-                "did not, the later run measured data the earlier one had "
-                "already measured.".format(
-                    other_row.get("run_id"), other_id,
-                    row.get("run_id"), entry_id)))
-        seen.setdefault(entry_id, row)
+                "blocks", "warning", block_id,
+                "segment {} and spent by {}, but the ledger holds no eval, "
+                "gate or failed row by {} naming this block, and no "
+                "consumption note explains it. Something read the block and "
+                "the record does not say what. A run whose process was "
+                "killed outright leaves exactly this, and so does a run "
+                "that crashed under a version from before failed runs were "
+                "recorded. Say what happened: proofhouse blocks "
+                "acknowledge {} {} --rationale \"...\".".format(
+                    block.get("segment"), entry_id, entry_id, block_id,
+                    entry_id)))
+
+
+def _check_explored_before_validation(ledger, findings):
+    """A validation run on blocks that exploration runs logged first.
+
+    `proofhouse explore --blocks-touched` records that a run touched a
+    block. Often that only marks the span the work covered, so the tool
+    never refuses it; what it can do is show it. One warning per stage-2
+    eval row (stage 2, or no stage) when explore rows earlier in the ledger
+    name a block that eval touched, in any universe: block ids are global.
+    """
+    if ledger is None:
+        return
+    rows = ledger.all_rows()
+    for row in rows:
+        if row.get("kind") != "eval" or not is_measurement(row):
+            continue
+        explore_ids, shared = explored_before(rows, row)
+        if not explore_ids:
+            continue
+        findings.append(Finding(
+            "exploration", "warning", row.get("run_id", "?"),
+            "eval run {} by {} validated on block(s) {}, and exploration "
+            "run(s) {} logged earlier name the same block(s). The record "
+            "itself logs these exploration runs as having touched this data "
+            "before it was used for validation; what was read is in those "
+            "rows' outcome text.".format(
+                row.get("run_id"), row.get("registry_ref"),
+                ", ".join(shared), ", ".join(explore_ids))))
+
+
+_HELD_BACK_SEGMENTS = frozenset({"V", "R"})
+
+
+def _check_overlapping_held_back_blocks(block_registry, findings):
+    """Two validation or reserve blocks over the same dates and source.
+
+    Nothing mechanical ties a block's name to a file, so two names can cover
+    the same data. A warning for each pair of blocks, both of segment V or
+    R, whose date ranges overlap and that name at least one identical
+    `sources` item. The overlap is strict, on the date part only (stored
+    dates are sometimes `2025-07-25` and sometimes `2025-07-25T00:00:00Z`):
+    a block that ends on the day the next one starts is a normal
+    consecutive series and does not warn.
+    """
+    if block_registry is None:
+        return
+    held = []
+    for block in block_registry.list_blocks():
+        if block.get("segment") not in _HELD_BACK_SEGMENTS:
+            continue
+        start = str(block.get("start") or "")[:10]
+        end = str(block.get("end") or "")[:10]
+        if not start or not end:
+            continue
+        held.append((block, start, end))
+    for i, (a, a_start, a_end) in enumerate(held):
+        for b, b_start, b_end in held[i + 1:]:
+            if not (a_start < b_end and b_start < a_end):
+                continue
+            shared = sorted(set(str(x) for x in a.get("sources") or [])
+                            & set(str(x) for x in b.get("sources") or []))
+            if not shared:
+                continue
+            findings.append(Finding(
+                "blocks", "warning", a.get("id", "?"),
+                "blocks {} (segment {}, {} to {}) and {} (segment {}, {} to "
+                "{}) overlap in time and both name source(s) {}. Two held-"
+                "back blocks over the same dates and the same source may be "
+                "the same data under two names, and the tool compares hashes "
+                "of files, not dates. If they hold different data, nothing "
+                "needs doing.".format(
+                    a.get("id"), a.get("segment"), a_start, a_end,
+                    b.get("id"), b.get("segment"), b_start, b_end,
+                    ", ".join(shared))))
 
 
 def _runs(rows):

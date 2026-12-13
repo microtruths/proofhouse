@@ -287,8 +287,9 @@ class TestOneEvalPerValidationBlock:
     def test_a_run_that_broke_after_consuming_can_be_rerun(self):
         """README: 'Pipeline broke; a statistic was never produced. Halt,
         repair, re-run.' Consumption happens before scoring, so a broken
-        first run leaves the block consumed and no row. The refusal keys on
-        the row, so the repair-and-rerun path survives."""
+        first run leaves the block consumed. Since December 2026 it also
+        leaves a `failed` row, counted as a trial. The refusal keys on eval
+        rows, so the repair-and-rerun path survives."""
         p = Project()
         entry = p.register("H-E", ["V-1"])
 
@@ -298,11 +299,11 @@ class TestOneEvalPerValidationBlock:
         with pytest.raises(RuntimeError):
             p.eval(entry, score_fn=broken)
         assert p.spenders("V-1") == ["H-E"]      # consumed ...
-        assert p.ledger.all_rows() == []         # ... but never recorded
+        assert [r["kind"] for r in p.ledger.all_rows()] == ["failed"]
 
         rerun = p.eval(entry)
-        assert len(p.ledger.all_rows()) == 1
-        assert p.ledger.all_rows()[0]["run_id"] == rerun.run_id
+        assert len(p.ledger.all_rows()) == 2
+        assert p.ledger.all_rows()[1]["run_id"] == rerun.run_id
 
     def test_an_exploration_block_is_not_single_use(self):
         """The refusal is about V. An E block may be measured on repeatedly

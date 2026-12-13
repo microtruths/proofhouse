@@ -338,9 +338,40 @@ def _prior_decision_row(ledger, entry_id, source_run_id, eval_row):
     return None
 
 
+def _refuse_other_entry_version(entry, eval_row, registered_entry_hash=None):
+    """Refuse a verdict on an entry other than the one the eval ran on.
+
+    The eval row's `entry_hash` must equal the hash of the entry offered to
+    the gate, or the registered entry's stored hash when the gate is given
+    that entry composed with its fills. A row with no `entry_hash` was
+    written before runs recorded it and is not checked.
+
+    Raises:
+        ProvenanceRefused: The hashes differ. Nothing is recorded.
+    """
+    recorded = eval_row.get("entry_hash")
+    if not recorded:
+        return
+    accepted = [h for h in (entry.get("hash"), registered_entry_hash) if h]
+    if recorded in accepted:
+        return
+    raise ProvenanceRefused(
+        "Eval run {} ran on entry {} as version {}, and the entry offered to "
+        "the gate is version {}. The entry changed between the eval and the "
+        "gate, so a verdict now would compare that run's numbers with words "
+        "the run was not measured against. No verdict was rendered or "
+        "recorded. If the stored entry file was edited, restore it from "
+        "version control; to change an entry, use `proofhouse amend`. If "
+        "you are calling run_gate yourself with the entry composed with "
+        "its fills, pass registered_entry_hash= with the stored entry's "
+        "hash.".format(
+            eval_row.get("run_id"), entry.get("id"), recorded,
+            " or ".join(accepted) or "(no hash)"))
+
+
 def run_gate(entry, source_run_id, ledger, manifests_dir,
              amendments=None, block_registry=None, derived_inputs=None,
-             kind=_DECISION_KIND, registry=None):
+             kind=_DECISION_KIND, registry=None, registered_entry_hash=None):
     """Check the lock, recover the bound result, render the verdict, record it.
 
     Args:
@@ -361,6 +392,10 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
         registry: Optional Registry. Pass it. With it, the re-measure check
             (D-14) reads the entry's whole line of descent; without it, only
             the parents the entry names in `depends_on`.
+        registered_entry_hash: Optional. The stored hash of the registered
+            entry, when `entry` is that entry composed with its fills and so
+            carries a different hash. An eval row records the hash of the
+            entry it ran on; either of the two is accepted.
 
     Returns:
         (Verdict, run_id).
@@ -369,8 +404,9 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
         RerunRefused: The window was already spent under a different
             specification. Nothing is recorded.
         ProvenanceRefused: The result is not bound to a recorded eval run for
-            this entry, or a decision-grade verdict already exists for this
-            (entry, source run). Nothing is recorded.
+            this entry, the entry is not the version the eval ran on, or a
+            decision-grade verdict already exists for this (entry, source
+            run). Nothing is recorded.
         RemeasureRefused: The entry declares no validation block and its line
             of descent has already measured data, or the source run recorded
             the same data as an ancestor's stage-2 eval. Nothing is recorded.
@@ -401,6 +437,11 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
     #    here — reads only.
     scored, eval_row, _ = load_bound_result(
         entry_id, source_run_id, ledger, manifests_dir)
+
+    # 2b. The entry the eval ran on. An eval row records the hash of the
+    #     entry it ran on; one written before that field existed carries
+    #     none and is not checked.
+    _refuse_other_entry_version(entry, eval_row, registered_entry_hash)
 
     # 3. One decision per measurement.
     prior = _prior_decision_row(ledger, entry_id, source_run_id, eval_row)

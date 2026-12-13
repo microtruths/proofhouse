@@ -27,6 +27,11 @@ Every refusal (3 to 4e) precedes consumption (5) so that a rejected run
 does NOT burn its V-blocks. consume_block has no inverse; spending blocks
 on a run that never executes is an unrecoverable loss (B1).
 
+Anything that stops the run after the first block is marked spent (5) and
+before the ledger append (11), a sys.exit() included, appends a `failed`
+row instead, and is then raised unchanged. The failed row counts as one trial and is not a measurement, so
+the entry may run again after a repair.
+
 Step 4 exists because the registration-time version of the same rule is
 bypassable — validation_blocks is empty at registration in the normal
 workflow, so the overlap check passes trivially and the block is spent
@@ -41,6 +46,7 @@ import importlib.util
 import inspect
 import os
 import platform
+import sys
 import time
 from datetime import datetime, timezone
 
@@ -125,8 +131,10 @@ def run_eval(entry, adapter, block_registry, ledger,
         ValueError: If any safety check fails (pin mismatch, block
                     isolation violation, contamination detected, or a
                     stage-2 run that would re-measure data its line of
-                    descent already measured).
+                    descent already measured). Nothing is spent or recorded.
         FileNotFoundError: If the artifact file does not exist.
+        Any exception the artifact or the score function raises, unchanged,
+        after a `failed` ledger row has recorded the run.
     """
     entry_id = entry["id"]
     impl = entry["signal"]["implementation"]
@@ -241,6 +249,10 @@ def run_eval(entry, adapter, block_registry, ledger,
     # running the artifact on it is.
     data = adapter.load_returns()
     data_hash = adapter.data_hash
+    # The hash of the values, so the same numbers typed differently are the
+    # same data. A custom adapter may not have one; the text hash still
+    # applies alone then.
+    data_values_hash = getattr(adapter, "data_values_hash", None)
 
     # ---- Step 4e: A successor may not re-measure its line's data ----
     # BACKLOG D-14. The checks above look only at the blocks the entry
@@ -252,124 +264,165 @@ def run_eval(entry, adapter, block_registry, ledger,
     # are not refused here.
     if stage == 2:
         lineage.refuse_remeasure(entry, data_hash, ledger.all_rows(),
-                                 registry)
+                                 registry, data_values_hash=data_values_hash)
 
     # ---- Step 5: Consume blocks ----
     # Record that this entry has touched these blocks. V-blocks are
     # single-use (E4/A7). This is where the consumption ledger that
     # replaced the hand-maintained "Preserved Assets" table gets updated.
-    for bid in validation_blocks:
-        block_registry.consume_block(bid, entry_id, seam_acknowledged)
-
-    # ---- Step 7: Run artifact ----
-    # Parameters come from the entry, not from embedded constants.
-    # This makes polarity drift unrepresentable.
-    t_start = time.monotonic()
-    raw_result = _run_artifact(module, data, parameters)
-    t_elapsed = time.monotonic() - t_start
-
-    # The artifact returns (predictions, outcomes)
-    predictions, outcomes = raw_result
-
-    # ---- Step 8: Score ----
-    # Trial count comes FROM the ledger. The score_fn receives it as
-    # an argument — it cannot read it from elsewhere. This is the
-    # coupling that parent §4 requires: "read FROM the ledger, never
-    # a parameter."
     #
-    # Stage-aware counting (§2.3.1):
-    #   Stage 1 → count_trials(): full multiplicity
-    #   Stage 2 → count_trials_stage2(): excludes stage-1 rows
+    # ---- From the first block spent to the eval row, a failure is recorded
+    # A run that stops between here and the ledger append used to leave the
+    # block spent, no row, no trial counted, and nothing for `verify` to
+    # see; an artifact written to crash on a bad result could use that to
+    # look and leave no trace. Now a `failed` row records the attempt and
+    # counts as one trial, and whatever stopped the run is raised unchanged.
+    # A failed row is not a measurement, so the entry may run again after a
+    # repair.
     #
-    # Without this, the staged funnel delivers zero statistical benefit.
-    # You'd get identical numbers by testing everything directly on V.
-    if stage == 2:
-        trial_count = max(1, ledger.count_trials_stage2(universe))
-    else:
-        trial_count = max(1, ledger.count_trials(universe))
-
-    scored, diagnostics = score_fn(predictions, outcomes, trial_count)
-
-    # Verify score_fn returned the right types
-    if not isinstance(scored, ScoredResult):
-        raise TypeError(
-            "score_fn must return (ScoredResult, Diagnostics), "
-            "got ({}, ...)".format(type(scored).__name__)
-        )
-    if not isinstance(diagnostics, Diagnostics):
-        raise TypeError(
-            "score_fn must return (ScoredResult, Diagnostics), "
-            "got (..., {})".format(type(diagnostics).__name__)
-        )
-
-    # ---- Step 9: Build manifest ----
-    manifest = _create_eval_manifest(
-        run_id=None,  # filled after ledger append
-        code_hash=expected_hash,
-        data_hash=data_hash,
-        seed=seed,
-        registry_ref=entry_id,
+    # BaseException, not Exception: an artifact that calls sys.exit() and a
+    # run interrupted from the keyboard stop the run just as surely as one
+    # that raises. A process killed outright cannot write anything; `verify`
+    # warns on the spent block with no row that it leaves.
+    failed_fields = dict(
+        code_hash=expected_hash, data_hash=data_hash, universe=universe,
+        blocks_touched=validation_blocks, registry_ref=entry_id,
+        stage=stage, segment=segment, entry_hash=entry.get("hash"),
+        data_values_hash=data_values_hash,
     )
-    manifest["wall_clock_seconds"] = round(t_elapsed, 3)
-    # Where the score function came from. Inside the manifest digest, so
-    # inside the chain: a later reader can check whether the pinned artifact
-    # computed the statistic (BACKLOG D-12).
-    manifest["scoring"] = scoring
+    spent_so_far = []
+    try:
+        for bid in validation_blocks:
+            block_registry.consume_block(bid, entry_id, seam_acknowledged)
+            spent_so_far.append(bid)
+    except BaseException as exc:
+        # A refusal on a later block, after an earlier one was marked
+        # spent. If nothing was marked, nothing is recorded.
+        if spent_so_far:
+            _record_failed_run(ledger, exc, dict(
+                failed_fields, blocks_touched=list(spent_so_far)))
+        raise
 
-    # THE RESULT ITSELF, not only its provenance.
-    #
-    # §5.3 says "a result without a manifest is not a result", and until now
-    # the manifest carried code/data hashes but never the statistic they
-    # produced. That made the Phase 1 exit criterion — reproduce a past result
-    # from a manifest — impossible to check, and left the gate with nowhere to
-    # read scored results from, which is what blocked the `gate` CLI.
-    #
-    # Diagnostics are deliberately NOT written here. A4 keeps them
-    # structurally outside the verdict; putting them in the same record the
-    # gate reads would reopen that boundary through the back door.
-    manifest["result"] = scored.to_dict()
+    try:
+        # ---- Step 7: Run artifact ----
+        # Parameters come from the entry, not from embedded constants.
+        # This makes polarity drift unrepresentable.
+        t_start = time.monotonic()
+        raw_result = _run_artifact(module, data, parameters)
+        t_elapsed = time.monotonic() - t_start
 
-    # ---- Step 9a: Digest the manifest, so the RESULT enters the chain ----
-    #
-    # The manifest was plain YAML: unhashed, unchained, and referenced by
-    # nothing. Editing R-000012.yaml changed what `proofhouse report`
-    # printed and every hash chain still verified clean, which is the exact
-    # hole this closes. The digests go on the ledger row, which IS hashed and
-    # chained, so a later edit to the file contradicts an append-only record.
-    #
-    # Computed BEFORE the append because the row carries them, and the row's
-    # own hash must cover them (the entry_hash comment below is the same
-    # rule). run_id is excluded from manifest_hash precisely because it is
-    # assigned by that append — see _DIGEST_EXCLUDED.
-    from proofhouse.core.manifest import manifest_digest, result_digest
-    result_hash = result_digest(manifest["result"])
-    manifest_hash = manifest_digest(manifest)
+        # The artifact returns (predictions, outcomes)
+        predictions, outcomes = raw_result
 
-    # ---- Step 10: Persist manifest to disk ----
-    # §5.3: "a result without a manifest is not a result."
-    # The manifest lives on disk, not just in memory. Without this,
-    # the Phase 1 exit criterion — "reproduce a past result from a
-    # manifest" — is impossible.
-    #
-    # We persist after building but before the ledger append so that
-    # the run_id can be set after the append and the manifest re-saved.
-    # (Initial save uses a temp run_id; final save overwrites.)
+        # ---- Step 8: Score ----
+        # Trial count comes FROM the ledger. The score_fn receives it as
+        # an argument — it cannot read it from elsewhere. This is the
+        # coupling that parent §4 requires: "read FROM the ledger, never
+        # a parameter."
+        #
+        # Stage-aware counting (§2.3.1):
+        #   Stage 1 → count_trials(): full multiplicity
+        #   Stage 2 → count_trials_stage2(): excludes stage-1 rows
+        #
+        # Without this, the staged funnel delivers zero statistical benefit.
+        # You'd get identical numbers by testing everything directly on V.
+        if stage == 2:
+            trial_count = max(1, ledger.count_trials_stage2(universe))
+        else:
+            trial_count = max(1, ledger.count_trials(universe))
 
-    # ---- Step 11: Append ledger row ----
-    #
-    # stats_scored names every gate-evaluable statistic this run produced,
-    # not only the headline one. A gate criterion may compare a secondary
-    # statistic against a registered threshold, so a row listing only the
-    # primary understates what was measured — and `verify` cross-checks the
-    # gate row's criteria against this list.
-    stats_scored = sorted({scored.statistic} | set(scored.secondary_statistics))
-    # EXACT, not rounded. This read `{:.6f}`, so the row said
-    # clustered_t_stat=1.861711 for a value of 1.8617105276654804 — six
-    # digits of a number whose comparison against 2.923 was the verdict. A
-    # rounded restatement of a hashed number is a second representation that
-    # can only ever disagree with the first; decimal_str is the same rule the
-    # manifest and the criterion outcomes use.
-    outcome_str = "{}={}".format(scored.statistic, decimal_str(scored.value))
+        scored, diagnostics = score_fn(predictions, outcomes, trial_count)
+
+        # Verify score_fn returned the right types
+        if not isinstance(scored, ScoredResult):
+            raise TypeError(
+                "score_fn must return (ScoredResult, Diagnostics), "
+                "got ({}, ...)".format(type(scored).__name__)
+            )
+        if not isinstance(diagnostics, Diagnostics):
+            raise TypeError(
+                "score_fn must return (ScoredResult, Diagnostics), "
+                "got (..., {})".format(type(diagnostics).__name__)
+            )
+
+        # ---- Step 9: Build manifest ----
+        manifest = _create_eval_manifest(
+            run_id=None,  # filled after ledger append
+            code_hash=expected_hash,
+            data_hash=data_hash,
+            seed=seed,
+            registry_ref=entry_id,
+        )
+        manifest["wall_clock_seconds"] = round(t_elapsed, 3)
+        # Beside data_hash, inside the digest. Left out when the adapter has
+        # none, so such a manifest digests exactly as before.
+        if data_values_hash is not None:
+            manifest["data_values_hash"] = data_values_hash
+        # Where the score function came from. Inside the manifest digest, so
+        # inside the chain: a later reader can check whether the pinned artifact
+        # computed the statistic (BACKLOG D-12).
+        manifest["scoring"] = scoring
+
+        # THE RESULT ITSELF, not only its provenance.
+        #
+        # §5.3 says "a result without a manifest is not a result", and until now
+        # the manifest carried code/data hashes but never the statistic they
+        # produced. That made the Phase 1 exit criterion — reproduce a past result
+        # from a manifest — impossible to check, and left the gate with nowhere to
+        # read scored results from, which is what blocked the `gate` CLI.
+        #
+        # Diagnostics are deliberately NOT written here. A4 keeps them
+        # structurally outside the verdict; putting them in the same record the
+        # gate reads would reopen that boundary through the back door.
+        manifest["result"] = scored.to_dict()
+
+        # ---- Step 9a: Digest the manifest, so the RESULT enters the chain ----
+        #
+        # The manifest was plain YAML: unhashed, unchained, and referenced by
+        # nothing. Editing R-000012.yaml changed what `proofhouse report`
+        # printed and every hash chain still verified clean, which is the exact
+        # hole this closes. The digests go on the ledger row, which IS hashed and
+        # chained, so a later edit to the file contradicts an append-only record.
+        #
+        # Computed BEFORE the append because the row carries them, and the row's
+        # own hash must cover them (the entry_hash comment below is the same
+        # rule). run_id is excluded from manifest_hash precisely because it is
+        # assigned by that append — see _DIGEST_EXCLUDED.
+        from proofhouse.core.manifest import manifest_digest, result_digest
+        result_hash = result_digest(manifest["result"])
+        manifest_hash = manifest_digest(manifest)
+
+        # ---- Step 10: Persist manifest to disk ----
+        # §5.3: "a result without a manifest is not a result."
+        # The manifest lives on disk, not just in memory. Without this,
+        # the Phase 1 exit criterion — "reproduce a past result from a
+        # manifest" — is impossible.
+        #
+        # We persist after building but before the ledger append so that
+        # the run_id can be set after the append and the manifest re-saved.
+        # (Initial save uses a temp run_id; final save overwrites.)
+
+        # ---- Step 11: Append ledger row ----
+        #
+        # stats_scored names every gate-evaluable statistic this run produced,
+        # not only the headline one. A gate criterion may compare a secondary
+        # statistic against a registered threshold, so a row listing only the
+        # primary understates what was measured — and `verify` cross-checks the
+        # gate row's criteria against this list.
+        stats_scored = sorted(
+            {scored.statistic} | set(scored.secondary_statistics))
+        # EXACT, not rounded. This read `{:.6f}`, so the row said
+        # clustered_t_stat=1.861711 for a value of 1.8617105276654804 — six
+        # digits of a number whose comparison against 2.923 was the verdict. A
+        # rounded restatement of a hashed number is a second representation that
+        # can only ever disagree with the first; decimal_str is the same rule the
+        # manifest and the criterion outcomes use.
+        outcome_str = "{}={}".format(scored.statistic,
+                                     decimal_str(scored.value))
+    except BaseException as exc:
+        _record_failed_run(ledger, exc, failed_fields)
+        raise
+
     ledger.append_row(
         code_hash=expected_hash,
         data_hash=data_hash,
@@ -396,6 +449,10 @@ def run_eval(entry, adapter, block_registry, ledger,
         # and `verify` recomputes both digests from the file on disk.
         result_hash=result_hash,
         manifest_hash=manifest_hash,
+        # Which version of the entry this run measured. A gate on any other
+        # version is refused (gate_run._refuse_other_entry_version).
+        entry_hash=entry.get("hash"),
+        data_values_hash=data_values_hash,
     )
 
     # Get the run_id that was just assigned
@@ -507,13 +564,36 @@ def _resolve_score_fn(score_fn, module, artifact_path, code_hash):
     return score_fn, {"source": "caller", "code_hash": None}
 
 
+def _record_failed_run(ledger, exc, fields):
+    """Append a `failed` row for a run that raised after spending its blocks.
+
+    The outcome is `failed: <ExceptionType>: <first line, at most 200
+    characters>`. If the row itself cannot be written, the caller still
+    raises the original exception; this only says on stderr that the record
+    is missing, since a silent gap is the thing the row exists to close.
+    """
+    lines = str(exc).splitlines()
+    first_line = lines[0][:200] if lines else ""
+    outcome = "failed: {}: {}".format(type(exc).__name__, first_line)
+    try:
+        ledger.append_row(kind="failed", stats_scored=[], outcome=outcome,
+                          **fields)
+    except Exception as write_error:
+        sys.stderr.write(
+            "proofhouse: this run failed after its blocks were spent, and "
+            "the failed run could not be written to the ledger ({}: {}). "
+            "The record does not show this run.\n".format(
+                type(write_error).__name__, write_error))
+
+
 def _refuse_second_eval(entry_id, validation_blocks, block_registry, ledger):
     """Refuse an `eval` run on a single-use block this entry already measured.
 
     Keyed on recorded eval rows, not on consumption: consumption is
     idempotent for the same entry by design, and a run whose pipeline broke
-    after consuming but before its row was written must remain re-runnable
-    (README: "halt, repair, re-run").
+    after consuming must remain re-runnable (README: "halt, repair,
+    re-run"). Such a run leaves a `failed` row, which is not an eval row and
+    does not trigger this refusal.
     """
     single_use = [
         bid for bid in validation_blocks

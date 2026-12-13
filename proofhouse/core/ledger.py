@@ -39,7 +39,14 @@ from proofhouse.chain.hashing import content_hash
 #       escape the count. With it, every excluded row points at an included
 #       one. Same shape as `maintenance`: excluded from the count, never
 #       unlogged.
-_VALID_KINDS = frozenset({"explore", "eval", "gate", "maintenance", "subperiod"})
+#
+#   failed — a run that raised after its validation blocks were spent and
+#       before its eval row was written. Written by `run_eval` alone. It
+#       records what the eval row would have carried except the result,
+#       counts as one trial every time, and is not a measurement: the entry
+#       may run again after a repair.
+_VALID_KINDS = frozenset({"explore", "eval", "gate", "maintenance",
+                          "subperiod", "failed"})
 
 # System kinds — written by the harness itself, not by a researcher's run.
 #   screen — a selection DECISION, not a trial. Records the batch that
@@ -54,9 +61,61 @@ _EXCLUDED_KINDS = frozenset({
     "maintenance", "overlap_declaration", "screen", "subperiod",
 })
 
-# Rows of this kind are logged by `proofhouse explore` and are never
-# de-duplicated when trials are counted (D-16).
-_EXPLORE_KIND = "explore"
+# Rows of these kinds are never de-duplicated when trials are counted, and
+# never make another row a duplicate. Explore rows are logged by `proofhouse
+# explore` (D-16); failed rows are written by `run_eval` when a run fails
+# after spending its blocks, and each is one more look at the data.
+_NEVER_DEDUPLICATED_KINDS = frozenset({"explore", "failed"})
+
+
+def block_ids_touched(row):
+    """The block ids a row's blocks_touched names, as a list of strings.
+
+    BACKLOG D-5: rows in existing ledgers carry this field in three shapes,
+    a list of ids, one comma-joined string ("B-1,B-2"), and a list holding a
+    comma-joined string (["B-1,B-2"]). Every shape is split on commas here,
+    blanks dropped, order kept, each id once.
+    """
+    touched = (row or {}).get("blocks_touched") or []
+    if isinstance(touched, str):
+        touched = [touched]
+    ids = []
+    for item in touched:
+        for part in str(item).split(","):
+            part = part.strip()
+            if part and part not in ids:
+                ids.append(part)
+    return ids
+
+
+def explored_before(rows, eval_row):
+    """Explore rows logged before an eval row that name a block it touched.
+
+    Block ids are global, so the universe is not compared. Only rows that
+    come before the eval row in the ledger count: exploring a block after
+    it was used for validation says nothing about the validation.
+
+    Args:
+        rows: All ledger rows, in order.
+        eval_row: One of those rows.
+
+    Returns:
+        (explore_run_ids, shared_block_ids), both in ledger order; two empty
+        lists when there are none.
+    """
+    eval_blocks = block_ids_touched(eval_row)
+    run_ids = []
+    shared = []
+    for row in rows:
+        if row.get("run_id") == (eval_row or {}).get("run_id"):
+            break
+        if row.get("kind") != "explore":
+            continue
+        common = [b for b in block_ids_touched(row) if b in eval_blocks]
+        if common:
+            run_ids.append(row.get("run_id"))
+            shared.extend(b for b in common if b not in shared)
+    return run_ids, shared
 
 
 class Ledger:
@@ -156,7 +215,8 @@ class Ledger:
                    p_value=None, n_effective=None,
                    parent_run_id=None, entry_hash=None,
                    result_hash=None, manifest_hash=None,
-                   source_eval_run_id=None, criteria=None):
+                   source_eval_run_id=None, criteria=None,
+                   data_values_hash=None):
         """Append a row to the ledger. Written to disk immediately (7f).
 
         Each row is content-hashed and chained via prev pointers.
@@ -168,7 +228,8 @@ class Ledger:
             code_hash: SHA-256 of the code that ran.
             data_hash: SHA-256 of the data snapshot.
             universe: Universe identifier.
-            kind: One of 'explore', 'eval', 'gate', 'maintenance'.
+            kind: One of 'explore', 'eval', 'gate', 'maintenance',
+                  'subperiod', 'failed'.
             blocks_touched: List of block IDs touched by this run.
             stats_scored: List of statistic names computed.
             registry_ref: Optional entry ID this run is linked to.
@@ -187,6 +248,9 @@ class Ledger:
                    Numeric fields are already canonical decimal strings
                    there, so canonical rule 3 is satisfied without
                    conversion.
+            data_values_hash: Hash of the data's values rather than its
+                   text (see adapters.csv_adapter.values_hash). Omitted when
+                   None, so every earlier row keeps its hash.
 
         Raises:
             ValueError: If kind is invalid, or if a gate-only field is set on
@@ -314,6 +378,11 @@ class Ledger:
             row["source_eval_run_id"] = source_eval_run_id
         if criteria is not None:
             row["criteria"] = [dict(c) for c in criteria]
+        # The hash of the data's values, beside the hash of its text, so the
+        # same numbers typed differently are recognised as the same data.
+        # Omitted when None, like every field above.
+        if data_values_hash is not None:
+            row["data_values_hash"] = data_values_hash
 
         self._write_and_chain(row)
 
@@ -439,7 +508,8 @@ class Ledger:
         """Count unique, non-maintenance trials for a universe.
 
         Dedup by (code_hash, data_hash, universe) per rule 7e, except for
-        explore rows, which each count as one trial (D-16). An explore row
+        explore rows, which each count as one trial (D-16), and failed rows,
+        which do too: each is a run that read the data and then broke. An explore row
         carries the git HEAD and the word 'manual', which do not identify
         what was run, so two of them sharing both says nothing about
         whether they were the same run.
@@ -474,10 +544,10 @@ class Ledger:
             if row.get("kind") in _EXCLUDED_KINDS:
                 continue
 
-            # 7e: dedup by (code_hash, data_hash, universe). Explore rows
-            # are never duplicates of anything and never make another row
-            # one (D-16).
-            if row.get("kind") != _EXPLORE_KIND:
+            # 7e: dedup by (code_hash, data_hash, universe). Explore and
+            # failed rows are never duplicates of anything and never make
+            # another row one (D-16).
+            if row.get("kind") not in _NEVER_DEDUPLICATED_KINDS:
                 key = (row.get("code_hash"), row.get("data_hash"),
                        row_universe)
                 if key in seen_keys:
@@ -539,8 +609,10 @@ class Ledger:
             if row_stage == 1:
                 continue
 
-            # Explore rows each count as one trial (D-16); see count_trials.
-            if row.get("kind") != _EXPLORE_KIND:
+            # Explore and failed rows each count as one trial (D-16); see
+            # count_trials. A failed row at stage 1 was left out above, like
+            # a stage-1 eval row.
+            if row.get("kind") not in _NEVER_DEDUPLICATED_KINDS:
                 key = (row.get("code_hash"), row.get("data_hash"),
                        row_universe)
                 if key in seen_keys:
