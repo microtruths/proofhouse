@@ -13,7 +13,7 @@ people comparing prompts or models on a test set, and people testing trading
 strategies.
 
 ```bash
-pip install git+https://github.com/microtruths/proofhouse
+pip install proofhouse-prereg
 mkdir demo && cd demo
 proofhouse init
 proofhouse demo        # writes a small worked example into this directory
@@ -144,7 +144,7 @@ you go.
 ## Install
 
 ```bash
-pip install git+https://github.com/microtruths/proofhouse
+pip install proofhouse-prereg
 ```
 
 That installs the `proofhouse` command and the library. No clone is needed:
@@ -154,9 +154,11 @@ agent guide all ship inside the package.
 `pip install proofhouse` installs something else. That name on PyPI belongs
 to an unrelated project, which also installs a module and a command called
 `proofhouse`, so the two cannot share one environment; use a separate
-virtual environment if you need both. This tool's name on PyPI will be
-`proofhouse-prereg`. Until it is published there, install from GitHub as
-above.
+virtual environment if you need both. This tool's name on PyPI is
+`proofhouse-prereg`.
+
+To run the newest code before it is released, install from GitHub instead:
+`pip install git+https://github.com/microtruths/proofhouse`.
 
 To give an agent the guide, run one of these in the project where the agent
 works:
