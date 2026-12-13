@@ -22,6 +22,7 @@ What these tests pin:
 import importlib.util
 import os
 
+import pytest
 import yaml
 from click.testing import CliRunner
 
@@ -205,6 +206,16 @@ def test_pin_of_a_missing_file_is_one_line_and_exit_1(tmp_path, monkeypatch):
     assert result.stdout == ""
 
 
+def test_pin_of_a_directory_says_it_is_a_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(str(tmp_path))
+    (tmp_path / "adir").mkdir()
+    result = _ph("pin", "adir")
+    assert result.exit_code == 1
+    assert "adir is a directory" in result.stderr
+    assert "No such file" not in result.stderr
+    assert result.stdout == ""
+
+
 # ---------------------------------------------------------------------------
 # proofhouse template
 # ---------------------------------------------------------------------------
@@ -365,3 +376,44 @@ def test_eval_script_template_records_a_run(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "panel_ic = -0.0275862" in out
     assert "scoring     : artifact" in out
+
+
+
+@pytest.mark.parametrize("which", ["template", "quickstart"])
+@pytest.mark.parametrize("problem", ["missing", "directory"])
+def test_eval_scripts_report_a_bad_data_file_in_one_line(
+        tmp_path, monkeypatch, capsys, which, problem):
+    """A data file that cannot be read is a plain message and exit 1 from
+    the starter script and the quick start's, not a traceback, and nothing
+    is spent."""
+    monkeypatch.chdir(str(tmp_path))
+    assert _ph("init").exit_code == 0
+    assert _ph("demo").exit_code == 0
+    assert _ph("blocks", "add", "block.yaml").exit_code == 0
+    assert _ph("register", "hypothesis.yaml").exit_code == 0
+
+    if which == "template":
+        assert _ph("template", "eval-script", "--out",
+                   "my_eval.py").exit_code == 0
+        text = (tmp_path / "my_eval.py").read_text()
+        text = text.replace('"FILL-entry-id"', '"H-2026-DEMO"').replace(
+            '"FILL-data-file.csv"', '"returns.csv"')
+        (tmp_path / "my_eval.py").write_text(text)
+        script = tmp_path / "my_eval.py"
+    else:
+        script = tmp_path / "run_eval.py"
+
+    (tmp_path / "returns.csv").unlink()
+    if problem == "directory":
+        (tmp_path / "returns.csv").mkdir()
+
+    spec = importlib.util.spec_from_file_location(
+        "bad_data_eval", str(script))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.main() == 1
+    out = capsys.readouterr().out
+    assert "returns.csv" in out
+    assert "Nothing was spent or recorded" in out
+    status = _ph("status").stdout
+    assert "unspent" in status

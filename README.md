@@ -4,8 +4,8 @@ Pre-registration for experiments, built for the case where an AI agent runs them
 
 You write down the claim and its pass mark before the data is read. proofhouse
 fixes that record so a later edit shows, counts every variant that gets tried,
-lets a held-out data set be measured once, and returns pass or fail against
-what was written.
+refuses a second reading of held-out data by the same hypothesis or one
+descended from it, and returns pass or fail against what was written.
 
 It is for anyone who tests many ideas against the same data and will be asked
 later how many they tried: people who let a coding agent run experiments,
@@ -515,9 +515,11 @@ What holds it now:
   no block. The comparison is of whole files: a line of entries that keeps
   every block's data in one file has to give each validation run a file
   holding only that block's data, or the later run is refused. **The
-  limit:** the tool compares hashes, and changing one byte of a file gives a
-  new hash. This closes the careless route and the tempting one, not a
-  determined one.
+  limit:** the tool compares hashes. The hash is of the file's text with
+  its rows sorted, so reordering rows gives the same hash, and any other
+  change to the text gives a new one, including a change that leaves every
+  value the same. This closes the careless route and the tempting one, not
+  a determined one.
 - **The gate row records `source_eval_run_id`, `result_hash` and the exact
   criterion outcomes**, as canonical decimal strings.
 - **`report` reads the recorded row, recomputes from the bound result, and
@@ -821,7 +823,7 @@ entry, failed gates included. The demo entry under
 # Run all tests
 python -m pytest tests/ -v
 
-# 939 tests. The Phase 0 core:
+# 944 tests. The Phase 0 core:
 #   C-1…C-5:  Canonical serialization (byte-stability)
 #   H-1…H-4:  Hash chain (construction + tamper detection)
 #   B-1…B-9:  Block registry (consumption, seams, promotion, and the

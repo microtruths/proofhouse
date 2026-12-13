@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 # to an unrelated project. The module and the command are still `proofhouse`.
 name = "proofhouse-prereg"
 version = "0.2.0"
-description = "Pre-registration for experiments run by AI agents: rules fixed before data is read, every trial counted, validation data measured once."
+description = "Pre-registration for experiments run by AI agents: rules fixed before data is read, every trial counted, a second reading of validation data refused."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 # Runs on 3.7 and later. The test run on GitHub covers 3.9 to 3.14.

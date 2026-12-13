@@ -60,7 +60,15 @@ def main():
 
     # Columns item_id, score_a, score_b. The adapter checks the whole file
     # here, before the runner spends anything.
-    adapter = PairedScoresAdapter(os.path.join(root, "test_scores.csv"))
+    try:
+        adapter = PairedScoresAdapter(
+            os.path.join(root, "test_scores.csv"))
+    except (OSError, ValueError) as exc:
+        # The data file is missing, is a folder, or is not in the shape the
+        # adapter reads. This is before the runner is called.
+        print("Could not read the data file: {}".format(exc))
+        print("Nothing was spent or recorded.")
+        return 1
     ledger = Ledger(os.path.join(ph, "ledger", "ledger.jsonl"))
 
     try:

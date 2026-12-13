@@ -412,10 +412,11 @@ def run_gate(entry, source_run_id, ledger, manifests_dir,
                 "is reached, so one already exists — a second would leave the "
                 "ledger with two rows for one decision and nothing saying "
                 "which is the decision. Re-render it as an explicit replay "
-                "(kind={!r}), which is logged and excluded from the "
+                "(`proofhouse gate {} --replay`; kind={!r} from the "
+                "library), which is logged and excluded from the "
                 "multiplicity count.".format(
                     prior.get("run_id"), source_run_id, prior.get("outcome"),
-                    _REPLAY_KIND)
+                    entry_id, _REPLAY_KIND)
             )
 
     # 3b. No verdict on data the line already measured (BACKLOG D-14).

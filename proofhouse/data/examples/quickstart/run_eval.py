@@ -62,7 +62,14 @@ def main():
               "hypothesis.yaml` first.".format(ENTRY_ID))
         return 1
 
-    adapter = CSVAdapter(os.path.join(root, "returns.csv"))
+    try:
+        adapter = CSVAdapter(os.path.join(root, "returns.csv"))
+    except (OSError, ValueError) as exc:
+        # The data file is missing, is a folder, or is not in the shape the
+        # adapter reads. This is before the runner is called.
+        print("Could not read the data file: {}".format(exc))
+        print("Nothing was spent or recorded.")
+        return 1
     ledger = Ledger(os.path.join(ph, "ledger", "ledger.jsonl"))
 
     try:

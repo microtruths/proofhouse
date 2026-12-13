@@ -1353,6 +1353,10 @@ def pin(artifact_file):
     """
     from proofhouse.core.artifact_pin import compute_artifact_hash
 
+    if os.path.isdir(artifact_file):
+        raise click.ClickException(
+            "{} is a directory. Give the one file that will run.".format(
+                artifact_file))
     if not os.path.isfile(artifact_file):
         raise click.ClickException(
             "No such file: {}".format(artifact_file))
