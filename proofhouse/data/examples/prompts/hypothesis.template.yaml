@@ -1,0 +1,149 @@
+# The example hypothesis: "prompt B scores higher than prompt A on a
+# held-out test set". `proofhouse demo --example prompts` copies this
+# file into your demo directory as hypothesis.yaml, with the two PIN_
+# placeholders filled from the hash of prompt_compare.py. Every other line
+# is registered as written.
+#
+# Write and register this BEFORE the held-out scores are read. Once
+# registered its words are fixed: a change is an amendment that registers a
+# successor entry, and the successor cannot measure the held-out set again.
+#
+# proofhouse grew up on trading research, so a few field names below come
+# from there. Fields that only make sense for a trade (position sizes,
+# trading costs, a live trading period) are left out; the validator does not
+# require them. Where it does require a field, the comment says what it
+# means here.
+
+# No created_utc and no registered_utc. `register` stamps registered_utc
+# with the time the entry enters the registry, and sets created_utc to the
+# same instant because no other date is claimed here.
+schema_version: 3
+id: H-2026-PROMPT
+status: registered
+depends_on: []
+
+mechanism:
+  class: prompt-comparison
+  claim: >-
+    On held-out items scored the same way as the development set, prompt B2
+    gets a higher mean score than the current prompt A.
+  # The effect size, written down before the held-out data is read. It is
+  # the mean per-item difference (B minus A) divided by the standard
+  # deviation of those differences. On the development set B2 showed about
+  # 0.33, but B2 was the best of three tries there, which flatters it. The
+  # figure registered here is shrunk to 0.2 for that reason.
+  expected_effect_size: "0.2"
+  expected_decay: >-
+    Not applicable to a fixed test set. A prompt's advantage can change when
+    the model behind it changes; that needs a new test set and a new entry.
+
+signal:
+  inputs: [score_a, score_b]
+  transform: >-
+    For each held-out item, B's score minus A's score. The statistic is the
+    paired t statistic of those differences (their mean divided by its
+    standard error), with a one-sided p-value for "B is better".
+  # `frequency` is a trading word (daily, hourly). Here: one score per item.
+  frequency: per-item
+  # Parameters are read by the artifact from here, never written into its
+  # code. Each must be one fixed value, not a range.
+  #   candidate: which prompt score_b holds. A label for the reader; the
+  #              data file decides what is in the column.
+  #   polarity:  1 tests "B beats A". Fixed now, so the one-sided p-value is
+  #              legitimate: the direction was chosen before looking.
+  parameters:
+    candidate: B2
+    polarity: 1
+  implementation:
+    path: PIN_PATH
+    sha256: PIN_SHA256
+
+universe:
+  # The trial count is kept per universe. Every candidate prompt tried on
+  # the development set was logged with `proofhouse explore --universe
+  # prompts`, so the count the eval reads is the number of variants tried.
+  id: prompts
+  # `venues` is a trading word (exchanges). Here: where the data came from.
+  venues: [synthetic]
+  instruments: >-
+    Synthetic per-item scores between 0 and 1 for prompts A and B2 on 200
+    held-out items, shipped as test_scores.csv and made by make_data.py.
+
+gate:
+  statistic: paired_t
+  combination: "g1"
+  criteria:
+    g1:
+      # Fixed before the held-out data is read. t > 2.0 is roughly a
+      # one-sided p below 0.025 at this sample size: a common bar for "this
+      # is not noise". It is not corrected for the three variants tried,
+      # because the choice among them was made on the development set and
+      # the held-out set is read once, for one prompt. The trial count is
+      # still recorded with the result so a reader can see it.
+      comparator: ">"
+      threshold:
+        literal: "2.0"
+  # The baseline the effect is measured against: the current prompt.
+  benchmark: prompt-a
+  benchmark_justification: >-
+    Prompt A is what is in use now. The question is whether B2 should
+    replace it, so A is the only comparison that decides anything.
+  # The validator requires at least two entries here. In trading this is a
+  # sweep across market benchmarks. A prompt comparison has one natural
+  # baseline, so the second entry is a plain "no difference" line, and the
+  # report will say the sweep was not run. That is accurate.
+  benchmark_sensitivity: [prompt-a, zero-difference]
+  on_pass: >-
+    B2 may replace A for this task, subject to the usual review.
+  on_fail: >-
+    Keep A. The held-out set is spent. A new candidate needs a new held-out
+    set that nobody has read.
+
+# Required, no default. One-sided because the direction (B beats A) was
+# fixed before the held-out data was read.
+p_value_sidedness: one-sided
+
+# Required, no default. It only matters when several entries are screened
+# together; this example has one. BY is the safe choice when entries share
+# data, which they would if more prompts were registered on this universe.
+fdr_method: by
+fdr_method_justification: >-
+  One entry on one held-out set. BY is declared because later entries on
+  the same universe would share items and could not be assumed independent.
+
+# What a pass allows, and what it does not show. 200 characters each, at
+# most: short enough to be read.
+pass_licenses: >-
+  Saying that B2 scored higher than A on these 200 held-out items, by a
+  margin the registered gate accepts.
+pass_does_not_establish: >-
+  That B2 is better on other tasks, other models or real users, or that
+  the size of the gap on the development set is real.
+
+validation_blocks: [prompts-test-2026-11]
+seam_acknowledged: false
+
+diagnostics: []
+
+# Filled once by `proofhouse fill H-2026-PROMPT power_check`, from the rule
+# below, with the inputs registered here. power_events fits paired scores:
+#   effect_ratio  the registered effect size above
+#   n_events      held-out items
+#   n_clusters    each item is its own cluster, so items are independent
+#   icc           0, which says exactly that; it has no default
+#   prior_trials  the three candidates tried on the development set
+# The rule raises the bar for the number of trials, so it is stricter than
+# the gate's own threshold.
+power_check:
+  inputs:
+    effect_ratio: "0.2"
+    n_events: 200
+    n_clusters: 200
+    icc: 0
+    prior_trials: 3
+    clustering_unit: "test item"
+  value:
+    pending: true
+    fill_rule: "power_events(effect_ratio, n_events, n_clusters, icc, prior_trials)"
+
+prior_art: []

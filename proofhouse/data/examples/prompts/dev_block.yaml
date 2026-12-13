@@ -1,0 +1,12 @@
+# The development set. Segment E means exploration: it may be read as often
+# as you like, and it can never be used to validate anything. The three
+# candidate prompts were compared with prompt A here, and B2 was chosen.
+# The dates are when the items were (notionally) collected.
+id: prompts-dev-2026-10
+start: "2026-10-01"
+end: "2026-10-31"
+segment: E
+data_complete: true
+completed_at: "2026-11-02"
+sources: [dev_scores.csv]
+seams: []

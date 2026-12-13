@@ -1,0 +1,198 @@
+# A starter hypothesis entry, written by `proofhouse template hypothesis`.
+#
+# Replace every value marked FILL, then `proofhouse register hypothesis.yaml`.
+# `register` checks the shape of the entry, not the meaning of your words:
+# it will register a sentence that still says FILL. Search the file for FILL
+# before you register. Once registered, the entry cannot be edited; a change
+# is `proofhouse amend`, which registers a successor.
+#
+# Rules that trip people up:
+#   - Decimals are quoted strings: "0.05", never 0.05. An unquoted decimal
+#     is read as a float, and floats are refused in hashed records. Whole
+#     numbers (1, 200) may stay unquoted.
+#   - Dates are quoted too: "2026-01-31".
+#   - Do not set created_utc or registered_utc. `register` stamps
+#     registered_utc itself and refuses a file that sets it. Set created_utc
+#     only to retro-file work done earlier; `verify` notes the gap.
+#   - A successor of an entry that has already been gated (see
+#     `proofhouse amend`) declares `validation_blocks: []`. Its parent spent
+#     the block.
+#   - Comments are not registered. Only the values are, so anything a reader
+#     needs to know goes in a value, not a comment.
+#
+# Required means `register` refuses the entry without it, or a later step
+# (fill, the eval, the gate) cannot run without it.
+
+# Required. The tool writes the current version whatever this says.
+schema_version: 3
+# Required. Unique in the registry. A common form is H-<year>-<NAME>.
+id: FILL-entry-id
+# Leave as is. The tool sets it.
+status: registered
+# Ids of entries this one builds on. Empty for a new idea; `amend` uses it
+# for a successor.
+depends_on: []
+
+mechanism:
+  # A short label for the kind of idea, such as ab-test, survey-experiment
+  # or other. Not checked against a list.
+  class: FILL-kind-of-idea
+  # Required in spirit: one or two sentences saying what you expect to be
+  # true, in words a reader can check against the result.
+  claim: >-
+    FILL: what you expect to find, stated so a reader can tell whether the
+    result supports it.
+  # The effect you expect, as a quoted decimal, written down before the
+  # validation data is read. Take it from exploration data only. A
+  # registered value cannot be changed later without fresh validation data.
+  expected_effect_size: "FILL"
+  # How you expect the effect to fade over time, or why it should not.
+  expected_decay: >-
+    FILL: how the effect might weaken, or "not applicable" and why.
+  # Optional, and only for trading: who loses money to the edge. Leave it
+  # out otherwise. A performance comparison ("beats buy-and-hold") is
+  # refused here (V-1).
+  # counterparty: >-
+  #   ...
+
+signal:
+  # Optional prose: the inputs the artifact reads.
+  inputs: [FILL-input]
+  # The specification. Write it so someone could re-implement the artifact
+  # from this text alone; it is what the code is checked against.
+  transform: >-
+    FILL: how the data becomes the statistic, step by step.
+  # Optional prose: how often an observation occurs (daily, per-item, ...).
+  frequency: FILL-frequency
+  # Fixed values the artifact reads from the entry instead of from
+  # constants in its code. Each must be one value, never a range or a list
+  # (V-2). polarity, if you use it, fixes the direction of a one-sided test.
+  parameters:
+    polarity: 1
+  # Required to run the eval. `proofhouse pin <artifact file>` prints this
+  # block with the real path and hash; paste it over these two lines. The
+  # path is relative to the project root. The eval refuses to run any other
+  # file, or this one once it has changed.
+  implementation:
+    path: FILL-path-to-artifact
+    sha256: FILL-sha256
+
+universe:
+  # Required. Trial counts are kept per universe: every `proofhouse
+  # explore` on this universe counts against this entry's result.
+  id: FILL-universe
+  # Optional prose: where the data comes from.
+  venues: [FILL-source]
+  # Optional prose: what the data is.
+  instruments: >-
+    FILL: what the data contains, and how much of it.
+
+gate:
+  # Required. The name of the statistic your score function returns.
+  statistic: FILL-statistic-name
+  # Required, no default (V-3). How the criteria combine: "g1" for one
+  # criterion, or an expression such as "g1 and g2".
+  combination: "g1"
+  criteria:
+    g1:
+      # >, >=, < or <=. ">" fails a tie, ">=" passes it.
+      comparator: ">"
+      threshold:
+        # A quoted decimal. Must be a finite number (V-15).
+        literal: "FILL"
+  # The baseline the effect is measured against.
+  benchmark: FILL-baseline
+  benchmark_justification: >-
+    FILL: why this baseline is the right comparison.
+  # Required: at least two entries (V-7). In trading this is a list of
+  # market benchmarks to rerun against. With one natural baseline, list it
+  # and a plain "zero-difference" line, as the prompts example does; the
+  # report will then say the sweep was not run, which is accurate.
+  benchmark_sensitivity: [FILL-baseline, zero-difference]
+  # What you will do on each outcome. Written now so the result cannot
+  # change the plan.
+  on_pass: >-
+    FILL: what a pass lets you do.
+  on_fail: >-
+    FILL: what you do on a fail. The validation block is spent either way.
+
+# Required, no default (V-13): one-sided or two-sided. One-sided only when
+# the direction was fixed before looking (polarity above).
+p_value_sidedness: one-sided
+
+# Required, no default (V-14): bh or by, with a reason. It matters when
+# several entries are screened together. by holds under any dependence;
+# bh assumes the entries are independent or positively related.
+fdr_method: by
+fdr_method_justification: >-
+  FILL: whether entries on this universe could share data, and so why this
+  method.
+
+# Required, 200 characters each at most (E5).
+pass_licenses: >-
+  FILL: the one thing a pass lets you say.
+pass_does_not_establish: >-
+  FILL: what a pass does not show.
+
+# The validation blocks the eval spends, by id. Add each with
+# `proofhouse blocks add` before registering; an id that is not in the
+# block registry is refused (V-8), and so is an exploration block. A
+# successor of a gated entry declares [] here.
+validation_blocks: [FILL-block-id]
+# true only if a validation block has seams (a change of data source inside
+# it) and you accept that.
+seam_acknowledged: false
+
+# Optional checks the gate never reads, each with a name and a trigger,
+# such as: - {name: share_of_items_tied, trigger: ">0.3 -> written caveat"}
+diagnostics: []
+
+# Filled once by `proofhouse fill <id> power_check`, from the rule and the
+# inputs registered here. A low power is recorded and flagged, not blocked.
+# Two rules; pick the one that fits the data:
+#
+#   power_events(effect_ratio, n_events, n_clusters, icc, prior_trials)
+#     For data that comes as items or events (test items, users, trades)
+#     rather than as a time series. Used below.
+#       effect_ratio  mean effect divided by its standard deviation, quoted
+#       n_events      observations in the validation block
+#       n_clusters    groups they fall into; equal to n_events when every
+#                     observation is independent
+#       icc           how alike observations in one group are, 0 to 1. No
+#                     default: 0 says they are independent and gives the
+#                     highest power, so write it only if you mean it. Quote
+#                     a decimal ("0.05"); 0 may stay unquoted.
+#       prior_trials  variants tried before this one (explore runs)
+#       clustering_unit  required with this rule (V-16): what a group is
+#
+#   power(effect_size, blocks, prior_trials)
+#     For a daily time series, with effect_size a yearly Sharpe ratio and
+#     blocks the number of two-month blocks. Its power is capped by the
+#     span alone: one or two blocks are flagged whatever the effect size.
+power_check:
+  inputs:
+    effect_ratio: "FILL"
+    n_events: 100
+    n_clusters: 100
+    icc: 0
+    prior_trials: 1
+    clustering_unit: "FILL: what one group is, such as one test item"
+  value:
+    pending: true
+    fill_rule: "power_events(effect_ratio, n_events, n_clusters, icc, prior_trials)"
+
+# Earlier work this builds on, one string each. A citation written as
+# "failure catalog #N" here or in any prose field is checked by `verify`.
+prior_art: []
+
+# Optional, and only for trading. Leave them out otherwise; nothing requires
+# them.
+# feasibility:                  # can the design actually trade (V-12, V-17)
+#   min_order_notional_usd: "10"
+#   sleeve_range: ["100", "20000"]   # [min, max] capital, quoted decimals
+#   instruments_held: 1
+#   rebalance_band: "0.15"
+# costs:
+#   model_ref: costs/your-cost-model
+# live_gate:
+#   min_duration_weeks: 4

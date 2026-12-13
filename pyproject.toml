@@ -52,12 +52,27 @@ proofhouse = "proofhouse.cli.main:cli"
 where = ["."]
 include = ["proofhouse*"]
 
-# The agent skill ships inside the package so `proofhouse install-skill` can
-# copy it into a project. It is a byte-for-byte copy of
-# .claude/skills/proofhouse/SKILL.md; tests/test_install_skill.py fails if
-# the two differ.
+# Files that ship inside the package, so a pip install needs no clone:
+#   - the agent skill, copied into a project by `proofhouse install-skill`.
+#     A byte-for-byte copy of .claude/skills/proofhouse/SKILL.md;
+#     tests/test_install_skill.py fails if the two differ.
+#   - the failure catalog, read by `proofhouse verify`. A byte-for-byte copy
+#     of failure-catalog.md; tests/test_packaged_files.py fails if they differ.
+#   - the worked examples, written into a directory by `proofhouse demo`.
+#   - the starter files written by `proofhouse template`.
+# proofhouse/data/ has no __init__.py, so nothing in it is importable as part
+# of the package; the example scripts are data until copied out.
 [tool.setuptools.package-data]
-proofhouse = ["data/skill/SKILL.md"]
+proofhouse = [
+    "data/skill/SKILL.md",
+    "data/failure-catalog.md",
+    "data/templates/*.yaml",
+    "data/templates/*.py",
+    "data/examples/*/*.yaml",
+    "data/examples/*/*.py",
+    "data/examples/*/*.csv",
+    "data/examples/*/*.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

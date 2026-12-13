@@ -86,7 +86,7 @@ derives depends on the trial count.
 | Amendment history, with diffs | `.proofhouse/amendments/amendments.jsonl` (A-*) |
 | Rejected or closed ideas | `.proofhouse/rejected/rejected.jsonl` (X-*) |
 | Screening decisions for a family | `SCR-*` rows in the ledger |
-| Transferable lessons | `failure-catalog.md` in the tool repo |
+| Transferable lessons | `failure-catalog.md`: ships with the package, where `verify` reads it; also at https://github.com/microtruths/proofhouse/blob/main/failure-catalog.md |
 
 Trial counts are per universe. Never read one universe's count as the
 project's.
@@ -107,6 +107,10 @@ proofhouse reject --idea ... --reason ...
 proofhouse report <id>                 # findings memo for the latest gate
 proofhouse status                      # trial counts, blocks, pending fields
 proofhouse verify [--catalog <path>]   # integrity check across every log; 0 errors is the bar
+proofhouse demo [--example prompts]    # write a worked example here, pin filled in; --list lists them
+proofhouse template hypothesis|block|eval-script   # commented starter file; never overwrites
+proofhouse pin <file>                  # print the signal.implementation pin for an artifact
+proofhouse install-skill [--user]      # copy this guide into a project
 ```
 
 **There is no `proofhouse eval` command.** An evaluation is a library call,
@@ -125,11 +129,30 @@ artifact with parameters from the entry,
 score it with the trial count read from the ledger, write a manifest, and
 append a chained ledger row carrying the result's digest. Pass the
 registry as `registry=` so the whole line of descent is checked; without it
-only the parents the entry names are. The smallest honest version of that
-script is `examples/quickstart/run_eval.py`. Copy it
-and change the adapter; put your score function in your artifact. Do not
-skip the runner: a result that did not pass through it has no manifest and
-cannot be gated.
+only the parents the entry names are. `proofhouse template eval-script`
+writes a starting script with the entry id, the data file and the adapter
+marked FILL; the quick start's `run_eval.py`, written by `proofhouse demo`,
+is a working one. Put your score function in your artifact. Do not skip the
+runner: a result that did not pass through it has no manifest and cannot be
+gated.
+
+## File shapes
+
+Start from `proofhouse template hypothesis` and `proofhouse template block`
+rather than from memory; every field is commented, and each place to fill
+in is marked FILL. `register` checks shape, not meaning, so search for FILL
+before registering. Rules that trip people up:
+
+- Decimals are quoted strings: `"0.05"`, never `0.05`. Floats are refused in
+  hashed records. Whole numbers may stay unquoted. Dates are quoted too.
+- One block per file. `blocks add` reads one block, not a list.
+- Segments: `E` exploration, `S1`/`S2` screening, `R` reserve, `V`
+  validation, `L` live (see Blocks and segments below).
+- Never set `registered_utc`; set `created_utc` only to retro-file.
+- `gate.benchmark_sensitivity` needs at least two entries. With one natural
+  baseline, list it and `zero-difference`.
+- For items or events rather than a time series, the power rule is
+  `power_events`, with an explicit `icc` and `clustering_unit`.
 
 ## The workflow, in order
 
@@ -141,8 +164,9 @@ cannot be gated.
    stricter. Pick one and say which in the project's notes. Each call counts
    as one trial on its universe, including several logged at one commit.
 3. Pin the artifact. `signal.implementation` on the entry carries the path
-   and the sha256 of the file that will run. The runner refuses any other
-   file, or that file edited.
+   and the sha256 of the file that will run; `proofhouse pin <file>` prints
+   both, with the path relative to the project root. The runner refuses any
+   other file, or that file edited.
 4. `register`. Validators V1 to V18 and checks E1 to E6 run here. A refusal
    is a refusal; do not weaken the entry to get past it without saying so
    in the entry's own prose.
@@ -260,20 +284,32 @@ applies the step-up rule, and writes one `SCR-*` row carrying the batch
 size, q, method, threshold and survivors. Surviving a screen is enrichment,
 not proof. Each survivor then spends its own validation block.
 
-## Worked examples in this repo
+## Worked examples
 
-- `examples/quickstart/`: a toy one-day momentum hypothesis on sixty days of
+Both ship with the package. Run `proofhouse demo` in an empty directory to
+get one; it prints the commands to run next.
+
+- `proofhouse demo`: a toy one-day momentum hypothesis on sixty days of
   synthetic returns, registered, filled, evaluated and gated. The recorded
   verdict is FAIL, the power check is flagged (one two-month block cannot
   have power above 0.5 under the Sharpe rule), and `verify` warns that the
   block is a holdout rather than an embargo because the data predated
   registration. All three are the tool working.
-- `fixtures/agentcopy_v10_ic_gate.yaml`: a retro-filed real entry with a
-  single literal-threshold criterion and a recorded FAIL.
-- `fixtures/v11_w6_behavioral_alpha.yaml`: three criteria, per-criterion
-  statistics, a derived threshold, and a recorded all-three-FAIL verdict.
-- `fixtures/tasteprint_experiment.yaml`: an entry from outside finance, to
-  show the core knows nothing about markets.
+- `proofhouse demo --example prompts`: three candidate prompts tried on a
+  development set, one chosen, one reading of a held-out test set. PASS,
+  with a smaller advantage than the development set promised.
+
+Three real registered entries live in the repository, not the package:
+
+- `agentcopy_v10_ic_gate.yaml`: a retro-filed real entry with a single
+  literal-threshold criterion and a recorded FAIL.
+  https://github.com/microtruths/proofhouse/blob/main/fixtures/agentcopy_v10_ic_gate.yaml
+- `v11_w6_behavioral_alpha.yaml`: three criteria, per-criterion statistics,
+  a derived threshold, and a recorded all-three-FAIL verdict.
+  https://github.com/microtruths/proofhouse/blob/main/fixtures/v11_w6_behavioral_alpha.yaml
+- `tasteprint_experiment.yaml`: an entry from outside finance, to show the
+  core knows nothing about markets.
+  https://github.com/microtruths/proofhouse/blob/main/fixtures/tasteprint_experiment.yaml
 
 ## What the tool cannot do
 
@@ -286,7 +322,12 @@ to see the ledger.
 ## Where to read more
 
 The README covers the gate, amendments and the re-run lock, both power
-rules, blocks, screening and verify in detail. `failure-catalog.md` is the
+rules, blocks, screening and verify in detail
+(https://github.com/microtruths/proofhouse). The failure catalog is the
 list of ways experiments in this program actually went wrong, numbered and
-append-only; `verify` resolves "failure catalog #N" citations against it.
-`BACKLOG.md` lists known tool defects and when each gets fixed.
+append-only; a copy ships with the package, and `verify` resolves "failure
+catalog #N" citations against it unless the project has its own
+`failure-catalog.md` or `--catalog` names one. Read it at
+https://github.com/microtruths/proofhouse/blob/main/failure-catalog.md.
+`BACKLOG.md` in the repository lists known tool defects and when each gets
+fixed.

@@ -1,0 +1,27 @@
+# Read by `proofhouse demo --example prompts`. See the quickstart folder's
+# example.yaml for what each field means.
+description: >-
+  Does prompt B beat prompt A on a held-out test set? Three candidates
+  tried, one chosen, one held-out reading. The recorded verdict is PASS.
+files:
+  - prompt_compare.py
+  - dev_scores.csv
+  - test_scores.csv
+  - dev_block.yaml
+  - test_block.yaml
+  - explore_dev.py
+  - run_eval.py
+  - make_data.py
+template: hypothesis.template.yaml
+writes: hypothesis.yaml
+pin: prompt_compare.py
+next:
+  - proofhouse blocks add dev_block.yaml
+  - proofhouse blocks add test_block.yaml
+  - python explore_dev.py
+  - proofhouse explore --universe prompts --blocks-touched prompts-dev-2026-10   (once per candidate)
+  - proofhouse register hypothesis.yaml
+  - proofhouse fill H-2026-PROMPT power_check
+  - python run_eval.py
+  - proofhouse gate H-2026-PROMPT
+  - proofhouse verify

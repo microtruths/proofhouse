@@ -34,12 +34,11 @@ import proofhouse
 from proofhouse.cli.main import cli
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-QUICKSTART = os.path.join(REPO, "examples", "quickstart")
 
 
-def _load_script(name):
+def _load_script(folder, name):
     spec = importlib.util.spec_from_file_location(
-        name, os.path.join(QUICKSTART, name + ".py"))
+        name, os.path.join(folder, name + ".py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -82,8 +81,7 @@ class _Project(unittest.TestCase):
 
     def demo(self):
         """Copy in the quick-start demo files."""
-        with redirect_stdout(io.StringIO()):
-            self.assertEqual(_load_script("start_demo").main(), 0)
+        self.ok("demo")
 
     def demo_through_gate(self):
         """The quick start up to a recorded FAIL verdict."""
@@ -96,7 +94,8 @@ class _Project(unittest.TestCase):
         return result
 
     def run_eval(self, entry_id="H-2026-DEMO"):
-        module = _load_script("run_eval")
+        # The copy `proofhouse demo` wrote, as a user would run it.
+        module = _load_script(self.work, "run_eval")
         module.ENTRY_ID = entry_id
         out = io.StringIO()
         with redirect_stdout(out):
@@ -305,6 +304,16 @@ class TestGateLineThreshold(_Project):
         self.assertIn("-0.027586206896551779", line)
         with open(".proofhouse/ledger/ledger.jsonl") as fh:
             self.assertIn('"threshold":"0.050000000000000003"', fh.read())
+
+    def test_report_shows_the_same_threshold_as_the_gate(self):
+        self.demo_through_gate()
+        result = self.ok("report", "H-2026-DEMO")
+        line = [l for l in result.output.splitlines()
+                if l.strip().startswith("g1")][0]
+        self.assertIn("> 0.05 ", line)
+        self.assertNotIn("0.050000000000000003", line)
+        self.assertIn("-0.027586206896551779", line)
+        self.assertIn("BOUND", result.output)
 
 
 class TestSecondEvalSuggestion(_Project):

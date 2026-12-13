@@ -357,6 +357,37 @@ def _compare_outcomes(row, verdict):
     return differences
 
 
+def threshold_as_written(entry, name, threshold_source, canonical):
+    """The threshold for a printed verdict line, as the entry wrote it.
+
+    Display only. The ledger row records the criterion's canonical decimal
+    string, and the recomputation in `bind_verdict` compares against that,
+    so nothing recorded or compared reads this. A literal is shown as the
+    entry wrote it ("0.05", not 0.050000000000000003); a derived threshold,
+    or a literal that cannot be found, shows the canonical value.
+    """
+    if threshold_source != "literal":
+        return canonical
+    try:
+        written = entry["gate"]["criteria"][name]["threshold"]["literal"]
+    except (KeyError, TypeError):
+        return canonical
+    if isinstance(written, bool) or not isinstance(written, (str, int)):
+        return canonical
+    return written
+
+
+def _criteria_for_display(entry, verdict):
+    """Each criterion's recorded dict plus `threshold_written` for printing."""
+    rows = []
+    for c in verdict.criteria:
+        row = c.to_dict()
+        row["threshold_written"] = threshold_as_written(
+            entry, c.name, c.threshold_source, c.threshold)
+        rows.append(row)
+    return rows
+
+
 def build_report(entry, verdict, ledger=None, amendments=None, fills=None,
                  errata=None, scored_results=None, ancestors=None,
                  provenance=None):
@@ -428,7 +459,7 @@ def build_report(entry, verdict, ledger=None, amendments=None, fills=None,
         "universe": universe,
         "verdict": "PASS" if verdict.passed else "FAIL",
         "combination": verdict.combination,
-        "criteria": [c.to_dict() for c in verdict.criteria],
+        "criteria": _criteria_for_display(entry, verdict),
         "benchmark": benchmark,
         "multiplicity": {
             "universe": universe,
@@ -736,7 +767,8 @@ def render_text(report):
         actual = "infeasible" if c.get("infeasible") else c["actual"]
         line = "  {:<6} {:<24} {} {} {}   {}".format(
             c["name"], c["statistic"], actual, c["comparator"],
-            c["threshold"], "PASS" if c["passed"] else "FAIL")
+            c.get("threshold_written", c["threshold"]),
+            "PASS" if c["passed"] else "FAIL")
         if c.get("threshold_source") == "derived":
             line += "\n         threshold derived: {}  from {}".format(
                 c.get("derived_formula"), c.get("derived_source_blocks"))

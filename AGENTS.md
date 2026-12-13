@@ -42,13 +42,18 @@ proofhouse report <id>                 # findings memo for the latest gate
 proofhouse verify [--catalog <path>]   # integrity check; 0 errors is the bar
 proofhouse status
 proofhouse install-skill [--user]      # copy the full agent guide into a project
+proofhouse demo [--example prompts]    # write a worked example here; --list lists them
+proofhouse template hypothesis|block|eval-script   # commented starter file
+proofhouse pin <file>                  # print the signal.implementation pin
 ```
 
 There is no `proofhouse eval` command. An evaluation is a library call,
-`proofhouse.eval.runner.run_eval`; `examples/quickstart/run_eval.py` is the
-smallest honest version. The score function lives in the pinned artifact as
-`score_fn`, next to the strategy, so one pin covers both. The README's quick
-start runs the whole flow in about a minute.
+`proofhouse.eval.runner.run_eval`. `proofhouse template eval-script` writes
+a starting script, and the quick start's `run_eval.py` (written by
+`proofhouse demo`) is the smallest honest version. The score function lives
+in the pinned artifact as `score_fn`, next to the strategy, so one pin
+covers both. The README's quick start runs the whole flow in about a minute,
+from a pip install with no clone.
 
 ## Working in this repository
 
@@ -56,5 +61,9 @@ Python package under `proofhouse/`, tests under `tests/` (`python -m pytest
 tests/ -q`). `schema/` and `chain/` never import from `core/`, and
 `core/gate.py` imports nothing that could make a verdict depend on when or
 where it ran; both are enforced by tests. `failure-catalog.md` is
-append-only by number. `/.proofhouse/` at the repo root is a gitignored
+append-only by number, and `proofhouse/data/failure-catalog.md` is a
+byte-for-byte copy that ships with the package (a test fails if they
+differ); the same holds for the agent skill. The worked examples live in
+`proofhouse/data/examples/`, each with an `example.yaml` that
+`proofhouse demo` reads. `/.proofhouse/` at the repo root is a gitignored
 local test instance, not a record of anything.

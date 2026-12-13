@@ -138,7 +138,16 @@ sometimes tell you a result is weaker than you thought. That isn't a malfunction
 pip install git+https://github.com/microtruths/proofhouse
 ```
 
-That installs the `proofhouse` command and the library. No clone is needed.
+That installs the `proofhouse` command and the library. No clone is needed:
+the worked examples, the starter templates, the failure catalog and the
+agent guide all ship inside the package.
+
+`pip install proofhouse` installs something else. That name on PyPI belongs
+to an unrelated project, which also installs a module and a command called
+`proofhouse`, so the two cannot share one environment; use a separate
+virtual environment if you need both. This tool's name on PyPI will be
+`proofhouse-prereg`. Until it is published there, install from GitHub as
+above.
 
 To give an agent the guide, run one of these in the project where the agent
 works:
@@ -154,33 +163,42 @@ unless you pass `--force`. For an agent tool that keeps skills somewhere
 else, `--dest <skills directory>` puts the skill in that directory's
 `proofhouse/` subfolder.
 
-The skill points at the worked examples and at `failure-catalog.md`. Those
-live in this repository, not in the package, so clone it to read them. The
-quick start below works from a clone for the same reason.
+To start your own experiment, `proofhouse template hypothesis`,
+`proofhouse template block` and `proofhouse template eval-script` write
+commented starter files, and `proofhouse pin <file>` prints the pin for the
+file that will run.
+
+### Working on the tool itself
+
+Clone the repository and install it in editable mode, so edits take effect
+without reinstalling:
+
+```bash
+git clone https://github.com/microtruths/proofhouse
+pip install -e "proofhouse[dev]"
+cd proofhouse && python -m pytest tests/ -q
+```
+
+The editable install needs pip 21.3 or newer; check with `pip --version`
+and, only if yours is older, run `python -m pip install --upgrade pip`. The
+Python that ships with macOS has pip 21.2. A plain `pip install
+"./proofhouse[dev]"` (a path to the clone) works with any pip.
 
 ## Quick start
 
 The demo registers a toy hypothesis, evaluates it on one validation block, and
-renders the verdict. It takes about a minute. Run it in an empty directory;
-the setup script refuses to overwrite anything.
+renders the verdict. It takes about a minute and needs only the installed
+command. Run it in an empty directory; `proofhouse demo` refuses to
+overwrite anything.
 
 ```bash
-# Install from a clone. A plain `pip install "./proofhouse[dev]"` (a path
-# to the clone) works with any pip. The editable install below, which makes edits to the tool take
-# effect without reinstalling, needs pip 21.3 or newer. Check first; only if
-# yours is older, run `python -m pip install --upgrade pip`. The Python that
-# ships with macOS has pip 21.2.
-git clone https://github.com/microtruths/proofhouse
-pip --version
-pip install -e "proofhouse[dev]"
-
 # Set up a demo directory. init creates .proofhouse/ and runs git init when
-# the directory has no .git of its own. start_demo.py copies the toy
-# strategy, its data, a block file and the eval script here, and pins the
-# strategy by hash into hypothesis.yaml.
+# the directory has no .git of its own. demo copies the toy strategy, its
+# data, a block file and the eval script here, and pins the strategy by
+# hash into hypothesis.yaml.
 mkdir demo && cd demo
 proofhouse init
-python ../proofhouse/examples/quickstart/start_demo.py
+proofhouse demo
 
 # Declare the data block, log an exploration run, register the hypothesis
 proofhouse blocks add block.yaml
@@ -201,7 +219,7 @@ python run_eval.py
 # findings memo, then the integrity check.
 proofhouse gate H-2026-DEMO
 proofhouse report H-2026-DEMO
-proofhouse verify --catalog ../proofhouse/failure-catalog.md
+proofhouse verify
 proofhouse status
 ```
 
@@ -214,17 +232,28 @@ problem with the demo:
 | `run_eval.py` | `panel_ic = -0.0276`, p 0.58, `scoring: artifact` | The toy's one-day momentum has no edge in the synthetic series. The runner read the score function from the pinned artifact, consumed the V block, wrote a manifest that records both, and appended a ledger row carrying the result's digest. |
 | `gate` | **FAIL**, exit 1 | -0.0276 against `> 0.05`, no interpretation. |
 | `report` | `BOUND`, `scoring: PINNED`, and "sensitivity sweep missing" | The verdict was recomputed from the recorded result and agrees, and the statistic was computed by code under the artifact's pin. The entry declares two benchmarks and the demo runs neither, so the memo says a single-benchmark number is not yet a finding. |
-| `verify` | 0 errors, 1 warning | The block ended in February 2024 and the entry was registered in 2026, so the data existed at registration. That is a holdout, not an embargo, and the warning says the claim rests on attestation. The date is the one `register` stamped, not one from the entry file, so a demo run on any day gives the same single warning. |
+| `verify` | `catalog: the copy that ships with proofhouse`, then 0 errors, 1 warning | The first line says which failure catalog citations were checked against: with none in the project, `verify` uses the one in the package. The block ended in February 2024 and the entry was registered in 2026, so the data existed at registration. That is a holdout, not an embargo, and the warning says the claim rests on attestation. The date is the one `register` stamped, not one from the entry file, so a demo run on any day gives the same single warning. |
 | `status` | block `data=complete SPENT consumed_by=['H-2026-DEMO']`; `PENDING=['power_check=FLAGGED']` | `data=complete` says the block's data is complete; `SPENT` says a hypothesis has used this single-use block, and `consumed_by` says which. The filled power check still shows under PENDING with its flag because the entry file is immutable and the fill lives in `.proofhouse/fills/`. |
 
 Run `python run_eval.py` a second time and the runner refuses before spending
 anything: this entry already recorded an eval run on that block, and a
 validation block is measured once per hypothesis. To see the recorded verdict
 again, `proofhouse report H-2026-DEMO` prints it, and `proofhouse gate
-H-2026-DEMO --replay` re-renders it as maintenance, outside the trial count. The tool will also not let a gate be re-rendered
-after an amendment on data the first gate already saw. That rule is enforced
-at the gate, the [re-run lock](#amendments-and-the-re-run-lock) section
-explains it, and the walkthrough below shows it.
+H-2026-DEMO --replay` re-renders it as maintenance, outside the trial count.
+The tool will also not let a gate be re-rendered after an amendment on data
+the first gate already saw. That rule is enforced at the gate, the
+[re-run lock](#amendments-and-the-re-run-lock) section explains it, and the
+walkthrough below shows it.
+
+### A second example, outside trading
+
+`proofhouse demo --example prompts` sets up a prompt comparison: three
+candidate prompts tried on a development set, one chosen, and one reading of
+a held-out test set against a pass mark written down first. Its verdict is
+PASS, and the held-out advantage comes out smaller than the development set
+promised. The walkthrough is
+[`proofhouse/data/examples/prompts/README.md`](proofhouse/data/examples/prompts/README.md);
+`proofhouse demo --list` lists the examples.
 
 ### Changing an entry after a verdict
 
@@ -277,9 +306,12 @@ message carries the reason; nothing is recorded when it fires.
 | `proofhouse gate <id> [--source-run <run>] [--replay]` | Render the pre-committed gate against a recorded eval run; append a `gate` ledger row |
 | `proofhouse amend <id> <file> --rationale --impact` | File an amendment: record and successor entry, together or not at all |
 | `proofhouse reject --idea --reason` | Record a rejected idea so a later partial adoption shows |
-| `proofhouse verify` | Full integrity check across every log. Exits non-zero on error; reports `unverifiable` separately |
+| `proofhouse verify [--catalog <path>]` | Full integrity check across every log. Exits non-zero on error; reports `unverifiable` separately |
 | `proofhouse report <id>` | Render the findings memo from the recorded verdict. Refuses if the record and a recomputation disagree |
 | `proofhouse status` | Show trial counts, block consumption, pending fields |
+| `proofhouse demo [--example <name>] [--list]` | Write a worked example into the current directory and pin its artifact. Refuses to overwrite |
+| `proofhouse template hypothesis\|block\|eval-script [--out <file>]` | Write a commented starter file. Refuses to overwrite |
+| `proofhouse pin <file>` | Print the `signal.implementation` pin for an artifact, path relative to the project root |
 | `proofhouse install-skill [--user] [--dest <dir>] [--force]` | Copy the agent skill that ships with the package into a project's skills directory |
 
 `gate` exits non-zero on a fail, so it composes into a script without the
@@ -311,6 +343,9 @@ proofhouse/
     report.py      # The findings memo
   cli/
     main.py        # Click-based CLI
+  data/            # Shipped with the package, not imported: the worked
+                   # examples, the starter templates, the agent skill and
+                   # a copy of failure-catalog.md
 ```
 
 **Import direction:** `schema/` and `chain/` never import from `core/`. This is enforced by test S-1 (AST scan), keeping a future verifier package split cheap.
@@ -471,7 +506,7 @@ What holds it now:
   new block name is the same data. Both refusals come before any block is
   consumed or any row or manifest is written, so the fresh block stays
   unspent. `run_eval` and `run_gate` take an optional `registry` argument;
-  pass it, as `examples/quickstart/run_eval.py` does, so the whole line of
+  pass it, as the quick start's `run_eval.py` does, so the whole line of
   descent is checked. Without it only the parents an entry names in
   `depends_on` are. `proofhouse gate` always passes it. Stage-1 runs,
   subperiod runs, a replay of a verdict already recorded, and an entry with
@@ -731,12 +766,14 @@ document cited catalog entry #26 for three weeks while the catalog ended at
 #25. Citations are checked in every prose field, not just `prior_art`, because
 that is where the original one lived.
 
-`verify` resolves those citations against `failure-catalog.md` in the project
-root. A project that installed the tool with pip has no such file, so every
-citation is reported as UNCHECKED and a note says so. UNCHECKED is a
-reporting class, not a failure: pass `--catalog <path to the clone's
-failure-catalog.md>` and the check runs. Shipping the catalog with the
-package is backlog item D-8.
+`verify` resolves those citations against a failure catalog, looked for in
+this order: the file given with `--catalog <path>`, then
+`failure-catalog.md` in the project root, then the copy that ships with the
+package. When it uses the packaged copy it says so in one line. A
+`--catalog` path that does not exist is an error, and nothing is checked.
+Only if no catalog can be found at all, which means a damaged install, is
+every citation reported as UNCHECKED, with a note saying so. UNCHECKED is a
+reporting class, not a failure.
 
 ### Schema versions
 
@@ -775,8 +812,8 @@ declares, and is held to the current rules.
 
 The two AgentCopy fixtures are retro-filed records from a real research
 program, kept as they were registered because a reader needs to see a real
-entry, failed gates included. The demo entry under `examples/quickstart/` is
-the synthetic one.
+entry, failed gates included. The demo entry under
+`proofhouse/data/examples/quickstart/` is the synthetic one.
 
 ## Tests
 
@@ -784,7 +821,7 @@ the synthetic one.
 # Run all tests
 python -m pytest tests/ -v
 
-# 856 tests. The Phase 0 core:
+# 939 tests. The Phase 0 core:
 #   C-1…C-5:  Canonical serialization (byte-stability)
 #   H-1…H-4:  Hash chain (construction + tamper detection)
 #   B-1…B-9:  Block registry (consumption, seams, promotion, and the

@@ -170,6 +170,11 @@ class TestStructure:
         # Phase 2: scan all non-test proofhouse .py files for references
         all_proofhouse_code = []
         for dirpath, dirnames, filenames in os.walk(pkg):
+            # proofhouse/data/ holds files the package ships (example
+            # scripts, templates), not package code. A call from an example
+            # script is a user's call, and must not count as wiring.
+            if os.path.relpath(dirpath, pkg).split(os.sep)[0] == "data":
+                continue
             for fname in filenames:
                 if not fname.endswith(".py"):
                     continue

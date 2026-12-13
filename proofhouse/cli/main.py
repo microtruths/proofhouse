@@ -24,6 +24,9 @@ Later addition:
                             and record the decision (a SCR-* ledger row)
     proofhouse install-skill — copy the agent skill that ships with the
                             package into a project's skills directory
+    proofhouse demo       — write a worked example into the current directory
+    proofhouse template   — write a commented starter file
+    proofhouse pin        — print the signal.implementation pin for a file
 
 "explore being fast is the single most load-bearing UX property in the
  project — the parent plan identifies 'you become the leak' as the
@@ -587,22 +590,14 @@ def _latest_eval_run_for(ledger, entry_id):
 def _threshold_as_written(entry, criterion):
     """The threshold for the printed verdict line, as the entry wrote it.
 
-    Display only. The ledger row records the criterion's canonical decimal
-    string (`CriterionOutcome.to_dict`), and `report` compares against that,
-    so nothing recorded or compared reads this. A literal is shown as the
-    entry wrote it ("0.05", not 0.050000000000000003); a derived threshold,
-    or a literal that cannot be found, shows the canonical value.
+    Display only; see `proofhouse.core.report.threshold_as_written`, which
+    `report` uses for the same line.
     """
-    if criterion.threshold_source != "literal":
-        return criterion.threshold
-    try:
-        written = entry["gate"]["criteria"][criterion.name]["threshold"][
-            "literal"]
-    except (KeyError, TypeError):
-        return criterion.threshold
-    if isinstance(written, bool) or not isinstance(written, (str, int)):
-        return criterion.threshold
-    return written
+    from proofhouse.core.report import threshold_as_written
+
+    return threshold_as_written(entry, criterion.name,
+                                criterion.threshold_source,
+                                criterion.threshold)
 
 
 @cli.command()
@@ -965,14 +960,38 @@ def verify(catalog):
     schema version 3). Warns on a holdout, on a retro-filed entry whose
     claimed and registered dates are more than a day apart, and on an entry
     stamped earlier than the one before it in the chain.
+
+    "Failure catalog #N" citations are checked against --catalog if given,
+    else failure-catalog.md in the project root, else the copy that ships
+    with proofhouse.
     """
     from proofhouse.core.verify import (UNVERIFIABLE,
                                         catalog_citation_resolver, verify_all)
 
     root = _get_root()
+    project_catalog = os.path.join(root, "failure-catalog.md")
+    packaged_catalog = _packaged_data_path("failure-catalog.md")
+    catalog_line = None
+    if catalog:
+        # A path the user named and got wrong is a mistake to report, not a
+        # reason to check against some other catalog or against none.
+        if not os.path.isfile(catalog):
+            raise click.ClickException(
+                "No failure catalog at {}. Nothing was checked. Fix the path, "
+                "or leave out --catalog to use the project's catalog or the "
+                "one that ships with proofhouse.".format(catalog))
+        catalog_path = catalog
+    elif os.path.isfile(project_catalog):
+        catalog_path = project_catalog
+    elif os.path.isfile(packaged_catalog):
+        catalog_path = packaged_catalog
+        catalog_line = ("catalog: the copy that ships with proofhouse, at "
+                        "{}".format(packaged_catalog))
+    else:
+        catalog_path = None
+
     resolver = None
-    catalog_path = catalog or os.path.join(root, "failure-catalog.md")
-    if os.path.exists(catalog_path):
+    if catalog_path is not None:
         resolver = catalog_citation_resolver(catalog_path)
 
     ok, findings = verify_all(
@@ -986,10 +1005,12 @@ def verify(catalog):
         manifests_dir=_manifests_dir(root),
     )
 
+    if catalog_line is not None:
+        click.echo(catalog_line)
     if resolver is None:
-        click.echo("note: no failure catalog found at {} — external "
-                   "citations are UNCHECKED, not verified.".format(
-                       catalog_path))
+        click.echo("note: no failure catalog found, neither at {} nor in "
+                   "this install ({}) — external citations are UNCHECKED, "
+                   "not verified.".format(project_catalog, packaged_catalog))
 
     errors = [f for f in findings if f.severity == "error"]
     warnings = [f for f in findings if f.severity == "warning"]
@@ -1068,6 +1089,280 @@ def reject(idea, reason, entry_id):
         ledger_anchor=_last_run_id(_ledger(root)),
     )
     click.echo("recorded {}".format(record["rejection_id"]))
+
+
+# ---------------------------------------------------------------------------
+# Files that ship inside the package: the worked examples, the starter
+# templates and the failure catalog. Each command below reads them from the
+# installed package, so none of them needs a clone.
+# ---------------------------------------------------------------------------
+
+def _packaged_data_path(*parts):
+    """A path under proofhouse/data/ in this install."""
+    import proofhouse
+
+    return os.path.join(
+        os.path.dirname(os.path.abspath(proofhouse.__file__)),
+        "data", *parts)
+
+
+def _project_root_or_none():
+    """The nearest directory at or above the current one holding .proofhouse/.
+
+    Unlike _get_root, returns None when there is none, so a caller can say
+    so rather than quietly treating the current directory as the root.
+    """
+    path = os.getcwd()
+    while True:
+        if os.path.isdir(os.path.join(path, ".proofhouse")):
+            return path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return None
+        path = parent
+
+
+def _pin_path_for(artifact_path):
+    """The path to write in signal.implementation, and a note or None.
+
+    The eval scripts change into the project root before calling run_eval,
+    and run_eval opens signal.implementation.path as given, so a relative
+    pin path is read from the project root. Inside a project the path is
+    therefore written relative to the root. With no project above, it is
+    relative to the current directory, and the note says so.
+    """
+    target = os.path.realpath(os.path.abspath(artifact_path))
+    root = _project_root_or_none()
+    base = os.path.realpath(root if root is not None else os.getcwd())
+    try:
+        rel = os.path.relpath(target, base)
+    except ValueError:
+        # Windows: the file is on another drive from the root.
+        rel = None
+    if rel is not None and rel != os.pardir and not rel.startswith(
+            os.pardir + os.sep):
+        rel = rel.replace(os.sep, "/")
+        if root is None:
+            return rel, (
+                "note: there is no .proofhouse/ here or above, so this path "
+                "is relative to the current directory. The eval reads it from "
+                "the project root: run `proofhouse init` in the directory that "
+                "will be the root, or run `proofhouse pin` again from inside "
+                "the project.")
+        return rel, None
+    return target, (
+        "note: {} is outside {}. The pin uses its full path, which works only "
+        "on this machine. Move the file into the project to make the pin "
+        "portable.".format(target, base))
+
+
+def _examples_dir():
+    return _packaged_data_path("examples")
+
+
+def _available_examples():
+    """{name: description} for every example folder that has an example.yaml."""
+    base = _examples_dir()
+    found = {}
+    if not os.path.isdir(base):
+        return found
+    for name in sorted(os.listdir(base)):
+        spec_path = os.path.join(base, name, "example.yaml")
+        if os.path.isfile(spec_path):
+            with open(spec_path) as fh:
+                found[name] = yaml.safe_load(fh) or {}
+    return found
+
+
+@cli.command()
+@click.option("--example", "example_name", default="quickstart",
+              show_default=True,
+              help="Which example to write. `--list` shows them.")
+@click.option("--list", "list_examples", is_flag=True,
+              help="List the examples, one line each, and write nothing.")
+def demo(example_name, list_examples):
+    """Write a worked example into the current directory.
+
+    Copies the example's files here, pins its artifact by hash into
+    hypothesis.yaml, and prints the commands to run next. Refuses, writing
+    nothing, if any file it would write is already here. Run it in an
+    empty directory, before or after `proofhouse init`.
+    """
+    import io
+    import shutil
+
+    from proofhouse.core.artifact_pin import compute_artifact_hash
+
+    examples = _available_examples()
+    if not examples:
+        raise click.ClickException(
+            "No examples found in this install ({}). Reinstall "
+            "proofhouse.".format(_examples_dir()))
+
+    if list_examples:
+        width = max(len(name) for name in examples)
+        for name in sorted(examples):
+            description = " ".join(
+                str(examples[name].get("description") or "").split())
+            click.echo("{}  {}".format(name.ljust(width), description))
+        return
+
+    if example_name not in examples:
+        raise click.ClickException(
+            "No example called {!r}. The examples are: {}.".format(
+                example_name, ", ".join(sorted(examples))))
+
+    spec = examples[example_name]
+    source_dir = os.path.join(_examples_dir(), example_name)
+    try:
+        copied = list(spec.get("files") or [])
+        template = spec["template"]
+        written = spec["writes"]
+        pinned = spec["pin"]
+    except KeyError as exc:
+        raise click.ClickException(
+            "The example {!r} in this install has no {} in its example.yaml. "
+            "Reinstall proofhouse.".format(example_name, exc))
+
+    dest = os.path.realpath(os.getcwd())
+    if dest == os.path.realpath(source_dir):
+        raise click.ClickException(
+            "This is the example's own folder inside the package. Run "
+            "`proofhouse demo` from an empty directory.")
+
+    # The example's scripts change into the project root and read their
+    # files from there, so the files have to land in the root itself.
+    root = _project_root_or_none()
+    if root is not None and os.path.realpath(root) != dest:
+        raise click.ClickException(
+            "This directory is inside the proofhouse project at {0}. The "
+            "example's scripts run from the project root and would not find "
+            "their files here. Nothing was written. Run `proofhouse demo` in "
+            "{0}, or in an empty directory outside it.".format(root))
+
+    existing = [name for name in copied + [written]
+                if os.path.exists(os.path.join(dest, name))]
+    if existing:
+        raise click.ClickException(
+            "Refusing to overwrite files already here: {}. Nothing was "
+            "written. Start the example in an empty directory.".format(
+                ", ".join(existing)))
+
+    for name in copied:
+        shutil.copyfile(os.path.join(source_dir, name),
+                        os.path.join(dest, name))
+
+    # The pin: the artifact's path and the sha256 of its bytes as copied.
+    # run_eval refuses to execute any file whose hash differs from this.
+    pin_path, _ = _pin_path_for(os.path.join(dest, pinned))
+    pin_hash = compute_artifact_hash(os.path.join(dest, pinned))
+    with io.open(os.path.join(source_dir, template), encoding="utf-8",
+                 newline="") as fh:
+        text = fh.read()
+    text = text.replace("PIN_PATH", pin_path).replace("PIN_SHA256", pin_hash)
+    with io.open(os.path.join(dest, written), "w", encoding="utf-8",
+                 newline="") as fh:
+        fh.write(text)
+
+    click.echo("Wrote the {} example to {}".format(example_name, dest))
+    for name in copied:
+        click.echo("  {}".format(name))
+    click.echo("  {}  (from {}, with the pin filled in)".format(
+        written, template))
+    click.echo("Pinned {} as {}".format(pinned, pin_hash))
+    readme = os.path.join(source_dir, "README.md")
+    if os.path.isfile(readme):
+        click.echo("Walkthrough: {}".format(readme))
+
+    click.echo("")
+    if root is None:
+        click.echo("Next (run `proofhouse init` here first if you have "
+                   "not):")
+    else:
+        click.echo("Next:")
+    for command in spec.get("next") or []:
+        click.echo("  {}".format(command))
+
+
+def _write_new_file(path, data):
+    """Write bytes to a path that must not exist yet. Refuse otherwise."""
+    if os.path.exists(path):
+        raise click.ClickException(
+            "{} already exists. Nothing was written. Choose another name "
+            "with --out.".format(path))
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(parent):
+        raise click.ClickException(
+            "The directory {} does not exist. Nothing was written.".format(
+                parent))
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+# kind -> (file under proofhouse/data/templates/, default output name, what
+# to do next).
+_TEMPLATES = {
+    "hypothesis": (
+        "hypothesis.yaml", "hypothesis.yaml",
+        "Replace every FILL, then `proofhouse register {out}`. "
+        "`proofhouse pin <artifact>` prints the implementation block."),
+    "block": (
+        "block.yaml", "block.yaml",
+        "Replace every FILL, then `proofhouse blocks add {out}`. "
+        "One block per file."),
+    "eval-script": (
+        "run_eval.py", "run_eval.py",
+        "Set ENTRY_ID, the adapter and the data file (each marked FILL), "
+        "then run it after `proofhouse register`."),
+}
+
+
+@cli.command()
+@click.argument("kind", type=click.Choice(sorted(_TEMPLATES)))
+@click.option("--out", default=None,
+              help="File to write. Defaults to hypothesis.yaml, block.yaml "
+                   "or run_eval.py in the current directory.")
+def template(kind, out):
+    """Write a commented starter file: hypothesis, block or eval-script.
+
+    Every place you must fill in is marked FILL. Refuses to overwrite an
+    existing file.
+    """
+    name, default_out, next_step = _TEMPLATES[kind]
+    source = _packaged_data_path("templates", name)
+    if not os.path.isfile(source):
+        raise click.ClickException(
+            "The {} template is missing from this install ({}). Reinstall "
+            "proofhouse.".format(kind, source))
+    target = out or default_out
+    with open(source, "rb") as fh:
+        data = fh.read()
+    _write_new_file(target, data)
+    click.echo("Wrote {}".format(target))
+    click.echo(next_step.format(out=target))
+
+
+@cli.command()
+@click.argument("artifact_file")
+def pin(artifact_file):
+    """Print the pin for an artifact file, for signal.implementation.
+
+    The path is written relative to the project root, which is where the
+    eval reads it from. The sha256 is of the file's bytes as they are now;
+    the eval refuses to run the file once it changes.
+    """
+    from proofhouse.core.artifact_pin import compute_artifact_hash
+
+    if not os.path.isfile(artifact_file):
+        raise click.ClickException(
+            "No such file: {}".format(artifact_file))
+    path, note = _pin_path_for(artifact_file)
+    pinned = {"implementation": {
+        "path": path, "sha256": compute_artifact_hash(artifact_file)}}
+    if note:
+        click.echo(note, err=True)
+    click.echo(yaml.safe_dump(pinned, default_flow_style=False,
+                              sort_keys=False), nl=False)
 
 
 def _packaged_skill_path():

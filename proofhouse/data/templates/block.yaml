@@ -1,0 +1,44 @@
+# A starter data block, written by `proofhouse template block`.
+#
+# Replace every value marked FILL, then `proofhouse blocks add block.yaml`.
+# One block per file: `blocks add` reads one block, not a list. Make a file
+# for each block.
+#
+# A block is a span of data with a segment that says what it may be used
+# for. Segments, least to most restricted:
+#
+#   E    exploration. Read as often as you like. Never validates anything.
+#   S1   screening A. Reusable within a cycle, for screening a family of
+#        entries (`proofhouse screen`). Never validates.
+#   S2   screening B. As S1.
+#   R    reserve. Claimed unread; promoted to V when needed with
+#        `proofhouse blocks promote`.
+#   V    validation. Spent once, by one entry, at its stage-2 eval.
+#   L    live. Collected after a decision, to watch it. Never gates.
+#
+# A block moves up this list and never down (`blocks promote`). Dates are
+# quoted strings.
+
+# Required. Unique. Entries name the block by this id in validation_blocks.
+id: FILL-block-id
+# Required. First and last day the data covers, quoted.
+start: "FILL-YYYY-MM-DD"
+end: "FILL-YYYY-MM-DD"
+# Required. One of E, S1, S2, R, V, L (see above).
+segment: V
+# Required. true only once all the data for the span is in hand. If it is
+# still being collected, write false and leave out completed_at; run
+# `proofhouse blocks complete <id>` when it is in. An incomplete block
+# cannot be spent.
+data_complete: true
+# The day the data was complete, quoted. Written by `blocks complete` if
+# you use it instead.
+completed_at: "FILL-YYYY-MM-DD"
+# Where the data lives: file names, tables, or a description.
+sources: [FILL-data-file]
+# Points inside the span where the data source changes, as quoted dates.
+# Empty if none. An entry that spends a V block with seams must set
+# seam_acknowledged: true.
+seams: []
+# Do not write consumed_by, consumption_notes or promotion_acknowledgment.
+# The tool keeps those.
