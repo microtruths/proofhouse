@@ -1,0 +1,29 @@
+# Read by `proofhouse demo`. The folder name is the example's name. Adding
+# an example is adding a folder with one of these; no code changes.
+#
+#   description  one line, shown by `proofhouse demo --list`
+#   files        copied into the current directory as they are
+#   template     the entry file with PIN_PATH and PIN_SHA256 placeholders
+#   writes       the name the filled-in template is written under
+#   pin          the artifact whose path and sha256 fill the placeholders
+#   next         the commands printed after the files are written
+description: >-
+  A toy one-day momentum hypothesis on sixty days of synthetic returns. The
+  recorded verdict is FAIL.
+files:
+  - toy_strategy.py
+  - returns.csv
+  - block.yaml
+  - run_eval.py
+template: hypothesis.template.yaml
+writes: hypothesis.yaml
+pin: toy_strategy.py
+next:
+  - proofhouse blocks add block.yaml
+  - proofhouse explore --universe demo
+  - proofhouse register hypothesis.yaml
+  - proofhouse fill H-2026-DEMO power_check
+  - python run_eval.py
+  - proofhouse gate H-2026-DEMO
+  - proofhouse report H-2026-DEMO
+  - proofhouse verify

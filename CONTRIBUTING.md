@@ -32,7 +32,9 @@ A few rules to know early. The tests enforce all but the first:
   ran.
 - The agent skill exists twice, at `.claude/skills/proofhouse/SKILL.md` and
   `proofhouse/data/skill/SKILL.md`. The two files must be identical.
-- `failure-catalog.md` is append-only by number.
+- `failure-catalog.md` is append-only by number. It too exists twice: a
+  copy at `proofhouse/data/failure-catalog.md` ships with the package for
+  `verify`, and the two must be identical.
 
 ## What a change needs
 

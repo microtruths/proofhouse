@@ -1,8 +1,9 @@
 # tests/test_prompt_example.py — the prompt-comparison example, end to end
 """
-Runs examples/prompt_comparison the way its README does, through the real
-code paths: the CLI for init, blocks, explore, register, fill, gate and
-verify, and the example's own start_demo.py and run_eval.py for the rest.
+Runs the prompts example the way its README does, through the real code
+paths: the CLI for init, demo, blocks, explore, register, fill, gate and
+verify, and the scripts `proofhouse demo --example prompts` copies into the
+directory for the rest.
 
 The README quotes the numbers asserted here. If one of these assertions
 changes, the README is wrong too.
@@ -17,15 +18,14 @@ from click.testing import CliRunner
 from proofhouse.cli.main import cli
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXAMPLE = os.path.join(REPO, "examples", "prompt_comparison")
+EXAMPLE = os.path.join(REPO, "proofhouse", "data", "examples", "prompts")
 ENTRY_ID = "H-2026-PROMPT"
 
 
-def _load_script(name):
-    """Import one of the example's scripts by path, as a fresh module."""
-    path = os.path.join(EXAMPLE, name)
-    spec = importlib.util.spec_from_file_location(
-        "prompt_example_" + name[:-3], path)
+def _load_script(path):
+    """Import a script by path, as a fresh module."""
+    name = "prompt_example_" + os.path.basename(path)[:-3]
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -35,40 +35,51 @@ def _ph(*args):
     return CliRunner().invoke(cli, list(args))
 
 
-def test_committed_data_matches_the_generator():
-    make_data = _load_script("make_data.py")
+def test_packaged_data_matches_the_generator():
+    make_data = _load_script(os.path.join(EXAMPLE, "make_data.py"))
     for name, text in make_data.build().items():
         with open(os.path.join(EXAMPLE, name), newline="") as f:
             assert f.read() == text, "{} differs from make_data.py".format(name)
 
 
-def test_start_demo_refuses_to_run_inside_the_example(monkeypatch, capsys):
-    monkeypatch.chdir(EXAMPLE)
-    assert _load_script("start_demo.py").main() == 1
-    assert "not from inside" in capsys.readouterr().out
-
-
-def test_start_demo_refuses_to_overwrite(tmp_path, monkeypatch, capsys):
+def test_demo_refuses_to_overwrite(tmp_path, monkeypatch):
     monkeypatch.chdir(str(tmp_path))
     (tmp_path / "run_eval.py").write_text("# mine\n")
-    assert _load_script("start_demo.py").main() == 1
-    assert "Refusing to overwrite" in capsys.readouterr().out
+    result = _ph("demo", "--example", "prompts")
+    assert result.exit_code == 1
+    assert "Refusing to overwrite" in result.output
+    assert "run_eval.py" in result.output
     assert (tmp_path / "run_eval.py").read_text() == "# mine\n"
+    # Nothing else was written either.
+    assert sorted(os.listdir(str(tmp_path))) == ["run_eval.py"]
+
+
+def test_make_data_check_works_in_the_demo_directory(tmp_path, monkeypatch,
+                                                     capsys):
+    """The copied generator checks the copied data, from wherever it runs."""
+    monkeypatch.chdir(str(tmp_path))
+    assert _ph("demo", "--example", "prompts").exit_code == 0
+    make_data = _load_script(str(tmp_path / "make_data.py"))
+    monkeypatch.chdir("/")
+    assert make_data.main(["--check"]) == 0
+    assert "Both files match the generator." in capsys.readouterr().out
 
 
 def test_walkthrough_end_to_end(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(str(tmp_path))
 
     assert _ph("init").exit_code == 0
-    assert _load_script("start_demo.py").main() == 0
-    capsys.readouterr()
+    result = _ph("demo", "--example", "prompts")
+    assert result.exit_code == 0, result.output
+    assert "Pinned prompt_compare.py as sha256:" in result.output
 
     for block_file in ("dev_block.yaml", "test_block.yaml"):
         result = _ph("blocks", "add", block_file)
         assert result.exit_code == 0, result.output
 
     # The development-set comparison the README quotes.
-    assert _load_script("explore_dev.py").main() == 0
+    explore_dev = _load_script(str(tmp_path / "explore_dev.py"))
+    assert explore_dev.main() == 0
     dev_out = capsys.readouterr().out
     assert "B1           200          +0.0167      1.71" in dev_out
     assert "B2           200          +0.0450      4.62" in dev_out
@@ -91,7 +102,7 @@ def test_walkthrough_end_to_end(tmp_path, monkeypatch, capsys):
     assert "value : 0.578" in result.output
 
     # The one measurement on the held-out set.
-    run_eval = _load_script("run_eval.py")
+    run_eval = _load_script(str(tmp_path / "run_eval.py"))
     assert run_eval.main() == 0
     eval_out = capsys.readouterr().out
     assert "mean B - A  : +0.0276" in eval_out
@@ -128,6 +139,10 @@ def test_walkthrough_end_to_end(tmp_path, monkeypatch, capsys):
     with open(ledger_path) as f:
         assert f.read() == rows_before
 
+    # No --catalog and no catalog in the project: verify reads the copy that
+    # ships with the package, says so, and checks citations.
     result = _ph("verify")
     assert result.exit_code == 0, result.output
-    assert "0 error(s)" in result.output
+    assert "0 error(s), 1 warning(s), 0 unverifiable" in result.output
+    assert "catalog: the copy that ships with proofhouse" in result.output
+    assert "UNCHECKED" not in result.output

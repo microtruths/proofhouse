@@ -27,26 +27,27 @@ was set up to make the lesson easy to see; its docstring says how.
 
 | File | What it is |
 |---|---|
-| `start_demo.py` | Copies the files below into the current directory and pins the artifact into `hypothesis.yaml` |
-| `make_data.py` | Writes both CSV files from a fixed seed. `python make_data.py --check` confirms the committed files match |
+| `example.yaml` | What `proofhouse demo --example prompts` reads: the files to copy, the template, the artifact to pin, the next commands. Not copied |
+| `make_data.py` | Writes both CSV files from a fixed seed, into the folder it sits in. `python make_data.py --check` confirms the files match |
 | `dev_scores.csv` | Development set: 200 items, scores for prompt A and candidates B1, B2, B3 |
 | `test_scores.csv` | Held-out test set: 200 different items, scores for A and the chosen prompt only (`score_a`, `score_b`) |
 | `dev_block.yaml` | The development set as an exploration block (segment `E`: read as often as you like, never validates) |
 | `test_block.yaml` | The held-out set as a validation block (segment `V`: spent once, by one entry) |
 | `explore_dev.py` | Prints each candidate's development-set comparison with A |
 | `prompt_compare.py` | The pinned artifact: the comparison and its score function (paired t on B minus A) |
-| `hypothesis.template.yaml` | The entry, with two placeholders for the pin. Its comments explain each field |
+| `hypothesis.template.yaml` | The entry, with two placeholders for the pin. Its comments explain each field. Written into your directory as `hypothesis.yaml` with the pin filled in |
 | `run_eval.py` | The one measurement on the held-out set, through `PairedScoresAdapter` |
 
 ## Walkthrough
 
-Run it from an empty directory beside your clone, never from inside this
-folder. `start_demo.py` refuses to overwrite anything.
+Run it from an empty directory. `proofhouse demo --example prompts` copies
+the files into the current directory, pins the artifact into
+`hypothesis.yaml`, and refuses to overwrite anything. No clone is needed.
 
 ```bash
 mkdir prompt-demo && cd prompt-demo
 proofhouse init
-python ../proofhouse/examples/prompt_comparison/start_demo.py
+proofhouse demo --example prompts
 
 # Declare the two data sets and what each may be used for.
 proofhouse blocks add dev_block.yaml
@@ -159,17 +160,20 @@ REFUSED: Entry H-2026-PROMPT already recorded eval run R-000004 on validation bl
 Finally, check the whole record:
 
 ```bash
-proofhouse verify --catalog ../proofhouse/failure-catalog.md
+proofhouse verify
 ```
 
 ```
+catalog: the copy that ships with proofhouse, at .../site-packages/proofhouse/data/failure-catalog.md
   WARNING [temporal] H-2026-PROMPT: validation block prompts-test-2026-11 ended 2026-11-30 but the entry was registered 2026-12-12. This is a HOLDOUT, not a temporal embargo: the data existed at registration, so 'it was not examined' rests on attestation rather than on the data not yet existing. Weaker evidence, and nothing else in the record says so.
 
 0 error(s), 1 warning(s), 0 unverifiable
 verify: OK
 ```
 
-The warning is correct. The test items existed before the entry was
+The first line says which failure catalog `verify` resolved "failure
+catalog #N" citations against; this entry cites none. The warning is
+correct. The test items existed before the entry was
 registered, so "nobody looked at them" is your word, not something the
 dates prove. The registration date in the warning is the day you run the
 example.
@@ -193,9 +197,11 @@ tried was logged, or that B2 is better anywhere outside these 200 items.
 
 ## Regenerating the data
 
-The script writes into this folder, wherever you run it from.
+`proofhouse demo` copies `make_data.py` into your directory with the data.
+It reads and writes the two CSV files in the folder it sits in, wherever
+you run it from.
 
 ```bash
-python ../proofhouse/examples/prompt_comparison/make_data.py --check   # confirms the committed files match
-python ../proofhouse/examples/prompt_comparison/make_data.py           # rewrites them, byte for byte the same
+python make_data.py --check   # confirms both CSV files match the generator
+python make_data.py           # rewrites them, byte for byte the same
 ```

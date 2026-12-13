@@ -1,4 +1,4 @@
-# The demo hypothesis. start_demo.py copies this file into your demo
+# The demo hypothesis. `proofhouse demo` copies this file into your demo
 # directory as hypothesis.yaml with the two PIN_ placeholders filled from
 # the hash of toy_strategy.py. Every other line is registered as written.
 #

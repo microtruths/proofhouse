@@ -21,7 +21,7 @@ CANDIDATES = ["b1", "b2", "b3"]
 
 
 def main():
-    # Run from the demo directory, where start_demo.py copied the files.
+    # Run from the demo directory, where `proofhouse demo` copied the files.
     path = os.path.join(os.getcwd(), "dev_scores.csv")
     if not os.path.exists(path):
         print("No dev_scores.csv here. Run this from the demo directory.")

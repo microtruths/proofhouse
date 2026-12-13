@@ -1,7 +1,8 @@
 # The example hypothesis: "prompt B scores higher than prompt A on a
-# held-out test set". start_demo.py copies this file into your demo
-# directory as hypothesis.yaml, with the two PIN_ placeholders filled from
-# the hash of prompt_compare.py. Every other line is registered as written.
+# held-out test set". `proofhouse demo --example prompts` copies this
+# file into your demo directory as hypothesis.yaml, with the two PIN_
+# placeholders filled from the hash of prompt_compare.py. Every other line
+# is registered as written.
 #
 # Write and register this BEFORE the held-out scores are read. Once
 # registered its words are fixed: a change is an amendment that registers a
