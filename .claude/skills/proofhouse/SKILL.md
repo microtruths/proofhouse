@@ -48,7 +48,11 @@ derives depends on the trial count.
   Doing so orphans every later entry, `verify` will say so, and `gate`,
   `report`, `fill`, `amend`, `screen` and the eval scripts refuse that entry
   and its descendants until the file is restored (`git checkout -- <file>`).
-  A gate also refuses an entry other than the version its eval ran on. All change
+  A gate also refuses an entry other than the version its eval ran on.
+  Re-hashing an edited file does not get past this once a fill, an eval or
+  a gate is recorded for the entry: those records name the version they
+  were made against, `verify` reports an error and the commands refuse it.
+  Only an edit-and-rehash made before any of them is not seen. All change
   goes through `proofhouse amend`, which writes a numbered amendment record
   (the diff, a rationale, an impact statement) and registers a successor
   entry with a new id, together or not at all.
@@ -66,19 +70,31 @@ derives depends on the trial count.
   stage-2 eval whose data hash or values hash matches that ancestor's is
   refused even under a fresh block name. A successor with no block is a
   record of the change, not a route to a verdict. The tool compares two
-  hashes, of the file's text and of its values, so the same numbers typed
-  differently are caught; changing one value or dropping a row gets past
-  it. That is the limit of what the tool can see, not a route to use.
+  hashes, of the file's text and of the data the adapter returned to the
+  run, so a file that gives the run the same data is caught however it is
+  typed (reordered, reformatted numbers, columns swapped, an extra column,
+  trailing commas, digits past a float); changing one value, dropping or
+  adding a row, retyping the dates, or loading a different slice gets past
+  it. That is the limit of what the tool can see, not a route to use. A
+  successor's `report` shows its line of descent, each ancestor's verdict
+  and what each amendment changed.
 - **A run that fails after spending its block is recorded.** `run_eval`
-  appends a `failed` row, counted as one trial, then re-raises; an artifact
-  that calls `sys.exit()` is recorded the same way. It is not a
-  measurement: repair and run again. A failed run on a crashed artifact
+  appends a `failed` row, counted as one trial, says so in one line on
+  stderr, then re-raises; an artifact that calls `sys.exit()` is recorded
+  the same way. The shipped eval scripts print `FAILED:` with the run id
+  (`REFUSED:` means nothing was recorded). It is not a
+  measurement: repair and run again. A process killed outright writes no
+  row, but each run that spends a validation block is counted on the
+  block, and `verify` warns when the count exceeds the rows; answer it with
+  `proofhouse blocks acknowledge`. A failed run on a crashed artifact
   still counts after the successor that repairs it, and the successor's
   `report` lists it.
 - **`explore --blocks-touched` on a validation or reserve block is
   recorded, not refused.** `explore` prints a note, and `verify` and
   `report` name those runs for any later validation run on the block. Name
   only blocks a run actually covered, and say in `--outcome` what it read.
+  Only the default kind is linked and counted as an exploration trial; a
+  run that read outcomes is never logged with `--kind maintenance`.
 - **The tool stamps the registration date.** `register` writes
   `registered_utc` into the hashed record. Never put `registered_utc` in an
   entry file: `register` refuses it. `created_utc` is the date the entry

@@ -249,7 +249,8 @@ class Ledger:
                    there, so canonical rule 3 is satisfied without
                    conversion.
             data_values_hash: Hash of the data's values rather than its
-                   text (see adapters.csv_adapter.values_hash). Omitted when
+                   text: the runner's hash of the data the adapter
+                   returned (see adapters.values). Omitted when
                    None, so every earlier row keeps its hash.
 
         Raises:

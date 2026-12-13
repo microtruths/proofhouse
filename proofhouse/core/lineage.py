@@ -25,9 +25,14 @@ already uses. Stage-1 rows, `subperiod` rows and `maintenance` rows do not
 make an ancestor measured.
 
 THE LIMIT. The tool compares two hashes: one of the file's text, and one of
-its values (adapters.csv_adapter.values_hash), so the same numbers typed
-differently are caught. Changing any one value, or dropping a row, still
-gives new hashes, and nothing ties a block's name to a file. This closes the
+the data the adapter returned to the run (adapters.values), so a file that
+gives the run the same data is caught however it is typed: rows reordered,
+other line endings, trailing zeros, scientific notation, a leading `+`,
+extra spaces, quoted cells, blank lines, columns swapped, an extra column
+the adapter does not read, trailing commas, digits past what a float holds.
+These still give new hashes: any value changed, a row dropped or added, the
+dates typed in another format, or an adapter that loads a different slice
+of the same file. Nothing ties a block's name to a file. This closes the
 careless route and the tempting one, not a determined one. Rows written
 before the values hash existed are compared on the text hash alone.
 
@@ -120,8 +125,9 @@ def refuse_remeasure(entry, data_hash, ledger_rows, registry=None,
     """Refuse a stage-2 eval that would re-measure the line's data.
 
     Called by `run_eval` for every stage-2 run, after the data hash is known
-    and before any block is consumed. `data_values_hash` is the adapter's
-    hash of the values, when it has one; either hash matching refuses.
+    and before any block is consumed. `data_values_hash` is the hash of the
+    data the adapter returned, when there is one; either hash matching
+    refuses.
 
     Raises:
         RemeasureRefused: The entry declares no validation block and its line
@@ -151,8 +157,8 @@ def refuse_remeasure(entry, data_hash, ledger_rows, registry=None,
         raise RemeasureRefused(
             "Entry {} would record {}, and its line of descent already "
             "measured the same data at stage 2: {}. The tool compares a hash "
-            "of the file's text and a hash of its values, and one of them "
-            "matches. A new block name over the same data is still the same "
+            "of the file's text and a hash of the data the run reads, and one "
+            "of them matches. A new block name over the same data is still the same "
             "data, so a verdict on it would be a second look at data the line "
             "already judged. Nothing was consumed or recorded; block(s) {} "
             "remain unspent. Validate on data the line has not measured. If "

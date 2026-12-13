@@ -43,8 +43,9 @@ class PairedScoresAdapter(CSVAdapter):
     Attributes:
         path: Path to the CSV file.
         data_hash: 'sha256:<hex>', the same value CSVAdapter gives.
-        data_values_hash: 'sha256:<hex>' of the values, the same value
-            CSVAdapter gives.
+        data_values_hash: 'sha256:<hex>' of the items load_returns()
+            gives, the value the eval runner computes from them
+            (adapters.values.loaded_values_hash).
         id_column: Name of the item id column.
         score_columns: Tuple of score column names, in output order.
     """

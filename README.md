@@ -118,9 +118,12 @@ sometimes tell you a result is weaker than you thought. That isn't a malfunction
 
 A stored entry edited by hand is refused by every command that acts on it, because the
 file no longer matches the hash it was registered with, and a gate refuses an entry other
-than the one its eval ran on. Someone who edits the last entry in the chain and rebuilds
-its hash before any eval has run leaves nothing the tool can see. The outside check is the
-project's version-control history, which is one reason to commit `.proofhouse/` as you go.
+than the one its eval ran on. An entry edited and then re-hashed is refused too once a
+fill, an eval or a gate has been recorded for it, because those records name the version
+they were made against. The only edit-and-rehash that leaves nothing for the tool to see
+is one made before any fill, eval or gate was recorded for that entry. The outside check
+is the project's version-control history, which is one reason to commit `.proofhouse/` as
+you go.
 
 ## What is in the box
 
@@ -306,7 +309,7 @@ message carries the reason; nothing is recorded when it fires.
 | `proofhouse init` | Create project directories and genesis records |
 | `proofhouse blocks add\|list\|complete\|promote` | Manage the block registry |
 | `proofhouse blocks acknowledge <block> <entry> --rationale` | Explain consumption a block's segment does not imply |
-| `proofhouse explore -u <universe> [-b <block>]` | Log an exploration run (fast — <5s). Prints a note for each named block that is a validation or reserve block, or is not in the block registry; never refuses |
+| `proofhouse explore -u <universe> [-b <block>]` | Log an exploration run (fast — <5s). Prints a note for each named block that is a validation or reserve block, or is not in the block registry; never refuses. With `--kind` other than the default, the note says the row is not counted as an exploration trial and not linked to later validation runs |
 | `proofhouse register <file>` | Validate, hash, chain, and register a hypothesis |
 | `proofhouse fill <id> <field>` | Fill a pending field from its pinned rule. Once only |
 | `proofhouse screen <id> <id> ... --q <level> [--stage 1a\|1b] [--source-run <id>=<run>]` | Screen a batch against its recorded stage-1 runs; append a `screen` ledger row (SCR-*) |
@@ -314,7 +317,7 @@ message carries the reason; nothing is recorded when it fires.
 | `proofhouse amend <id> <file> --rationale --impact` | File an amendment: record and successor entry, together or not at all |
 | `proofhouse reject --idea --reason` | Record a rejected idea so a later partial adoption shows |
 | `proofhouse verify [--catalog <path>]` | Full integrity check across every log. Exits non-zero on error; reports `unverifiable` separately |
-| `proofhouse report <id>` | Render the findings memo from the recorded verdict. Refuses if the record and a recomputation disagree |
+| `proofhouse report <id>` | Render the findings memo from the recorded verdict. Refuses if the record and a recomputation disagree, or if the entry is not the version the verdict recorded. A successor's memo shows its line of descent |
 | `proofhouse status` | Show trial counts, block consumption, pending fields |
 | `proofhouse demo [--example <name>] [--list]` | Write a worked example into the current directory and pin its artifact. Refuses to overwrite |
 | `proofhouse template hypothesis\|block\|eval-script [--out <file>]` | Write a commented starter file. Refuses to overwrite |
@@ -475,9 +478,25 @@ function. If anything stops the run between spending the first block and
 writing the eval row (an exception, an artifact that calls `sys.exit()`, a
 refusal on a later block), it appends a `failed` row (the entry, universe, stage, blocks, code and
 data hashes, the entry's hash, and `failed: <type>: <first line of the
-message>`) and raises whatever stopped the run, unchanged. A process that is
-killed outright cannot write anything; `verify` warns on the spent block
-with no row that it leaves. A failed row counts as
+message>`), writes one line to stderr saying the run failed after spending
+its blocks and naming the failed run and its universe, sets that run id on
+the exception as `proofhouse_failed_run_id` (when the exception accepts
+attributes), and raises it with its type and message unchanged. The shipped
+eval scripts print `FAILED:` with the recorded run id for such a run, a
+`ValueError` or an artifact's `sys.exit()`, and exit 1; they keep `REFUSED:`
+for a refusal that recorded nothing. Any other exception from your own
+artifact keeps its traceback, after the stderr line.
+
+A process that is killed outright cannot write anything. Each `run_eval`
+call that marks a validation block spent for an entry adds one to a run
+count (`runs`) on that entry's consumption record in the block registry.
+`verify` warns when a block counts more runs by an entry than the ledger
+holds rows by that entry naming the block that `run_eval` could have
+written, so a run killed after the block was spent still shows after a
+later run records a row. `proofhouse blocks acknowledge <block> <entry>
+--rationale` records how many such runs the note covers; the warning
+returns if more appear. A consumption record from before the count existed
+is not checked. A failed row counts as
 one trial on its universe every time, like an `explore` row, and is left out of
 the stage-2 count at stage 1 like a stage-1 eval row. It is not a measurement:
 the same entry may run again after the data or the environment is repaired,
@@ -544,6 +563,19 @@ What holds it now:
   or an ancestor, whose stored file no longer matches the hash it was
   registered with; `verify` and `status`
   still read such a registry and report the chain error.
+- **An entry edited and re-hashed after a record is refused too.** Fills
+  record the entry's version before and after (`entry_hash_before`,
+  `entry_hash_after`), and eval, failed, gate and replay rows record
+  `entry_hash`. `verify` reports an error when the stored entry, composed
+  with its fills as `gate` and `report` compose it, is not the version its
+  fills recorded, and when such a row names a version that is neither the
+  stored entry's hash nor one its fills recorded. `gate`, `gate --replay`,
+  `report`, `fill`, `amend` and `screen` refuse the same cases in one line,
+  and `report` also refuses when the entry as it stands is not the version
+  the gate row it rests on recorded. `run_gate`, called from a script,
+  refuses an entry that does not match the hash it carries. Rows and fills without these fields
+  are not checked. An edit-and-rehash made before any fill, eval or gate
+  was recorded for the entry is not seen.
 - **A successor cannot re-measure its line's data.** An ancestor is
   *measured* once it has a gate row or a stage-2 eval row. An entry that
   declares no validation block and has a measured ancestor at any depth
@@ -563,13 +595,25 @@ What holds it now:
   every block's data in one file has to give each validation run a file
   holding only that block's data, or the later run is refused. **The
   limit:** the tool compares two hashes, one of the file's text (rows
-  sorted, line endings normalised) and one of its values (each number in
-  one canonical form, so `0.274`, `0.2740` and `2.74e-1` are equal). The
-  same numbers typed differently are now caught. Changing any one value,
-  or dropping a row, still gives new hashes, and nothing mechanical ties a
-  block's name to a file. This closes the careless route and the tempting
-  one, not a determined one. Rows recorded before the values hash existed
-  are compared on the text hash alone.
+  sorted, line endings normalised) and one of the data the adapter
+  returned to the run, computed by `run_eval` from that data before
+  anything is spent (rows sorted, strings stripped, numbers in one form so
+  that `1` and `1.0` are equal and a float is read by its shortest
+  round-trip form). So a file that gives the run the same data is caught
+  however it is typed: rows reordered, other line endings, trailing zeros,
+  scientific notation, a leading `+`, extra spaces, quoted cells, blank
+  lines, columns swapped, an extra column the adapter does not read,
+  trailing commas, digits past what a float holds, and an adapter that
+  reports a hash of its own over the same data. These still give a new
+  hash: any value changed, a row dropped or added, the dates typed in
+  another format, or an adapter that loads a different slice of the same
+  file. Data of a type the hash does not handle (anything but lists,
+  tuples, string-keyed dicts, strings, numbers, booleans and `None`) falls
+  back to the adapter's own `data_values_hash`, if it has one, and so does
+  data that is `None` or empty. Nothing mechanical ties a block's name to
+  a file. This closes the careless route
+  and the tempting one, not a determined one. Rows recorded before the
+  values hash existed are compared on the text hash alone.
 - **The gate row records `source_eval_run_id`, `result_hash` and the exact
   criterion outcomes**, as canonical decimal strings.
 - **`report` reads the recorded row, recomputes from the bound result, and
@@ -578,6 +622,12 @@ What holds it now:
   deliberate engine change needs a stated procedure — re-render and record, or
   read the historical verdict through the tool that rendered it — or this
   refusal becomes the check people route around.
+- **A successor's memo says it is a successor.** When the entry descends
+  from others, `report` prints a short lineage section: each entry in the
+  line, oldest first, with its latest decision-grade verdict and gate run
+  (or "no verdict recorded"), and for each step the amendment id and the
+  fields it changed, before and after, or "registered with depends_on, no
+  amendment record". An entry with no parent gets no such section.
 - **At most one decision-grade gate per (entry, source run).** A gate row is
   written only after a verdict is reached, so one already existing means the
   decision is recorded. An explicit replay is permitted as
@@ -778,6 +828,9 @@ verifies clean at the chain level while being wrong:
   failed row by that entry naming it and no consumption note for it, which
   is what a run that crashed under an earlier version left behind (a
   warning)
+- a validation block that counts more runs by an entry than the ledger
+  holds rows for, which a run whose process was killed outright leaves even
+  after a later run recorded a row (a warning)
 - a validation run on blocks that `explore` rows earlier in the ledger say
   they touched (a warning; what was read is in those rows' outcome text)
 - two validation or reserve blocks whose date ranges overlap and that name
@@ -785,6 +838,9 @@ verifies clean at the chain level while being wrong:
   a block ending on the day the next one starts does not count)
 - a stored entry edited by hand: its file no longer matches its hash (a
   chain error; every command that acts on the entry refuses it)
+- a stored entry edited and re-hashed after a fill, an eval or a gate was
+  recorded for it: it no longer composes to the version its fills
+  recorded, or a run row names a version it is not (an error)
 
 ### Three severities, not two
 
@@ -887,7 +943,7 @@ entry, failed gates included. The demo entry under
 # Run all tests
 python -m pytest tests/ -v
 
-# 1045 tests. The Phase 0 core:
+# 1120 tests. The Phase 0 core:
 #   C-1…C-5:  Canonical serialization (byte-stability)
 #   H-1…H-4:  Hash chain (construction + tamper detection)
 #   B-1…B-9:  Block registry (consumption, seams, promotion, and the
@@ -920,6 +976,12 @@ python -m pytest tests/ -v
 #   - a run that crashed after spending its validation block and left no
 #     row, no trial and nothing for verify to see
 #   - the same numbers written with a trailing zero, read as new data
+#   - a stored entry edited and re-hashed after an honest pass, its new
+#     licences printed under BOUND
+#   - columns swapped, an extra column, or digits past a float, read as
+#     new data
+#   - a run killed after spending its block, then a normal run, leaving
+#     no warning
 ```
 
 ## Related tools

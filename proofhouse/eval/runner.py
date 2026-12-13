@@ -29,8 +29,10 @@ on a run that never executes is an unrecoverable loss (B1).
 
 Anything that stops the run after the first block is marked spent (5) and
 before the ledger append (11), a sys.exit() included, appends a `failed`
-row instead, and is then raised unchanged. The failed row counts as one trial and is not a measurement, so
-the entry may run again after a repair.
+row instead, writes one line to stderr naming that row, sets the row's run
+id on the exception (FAILED_RUN_ATTRIBUTE), and is then raised. The failed
+row counts as one trial and is not a measurement, so the entry may run
+again after a repair.
 
 Step 4 exists because the registration-time version of the same rule is
 bypassable — validation_blocks is empty at registration in the normal
@@ -50,6 +52,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
+from proofhouse.adapters.values import loaded_values_hash
 from proofhouse.chain.canonical import decimal_str
 from proofhouse.core.artifact_pin import verify_pin
 from proofhouse.core import lineage
@@ -133,8 +136,9 @@ def run_eval(entry, adapter, block_registry, ledger,
                     stage-2 run that would re-measure data its line of
                     descent already measured). Nothing is spent or recorded.
         FileNotFoundError: If the artifact file does not exist.
-        Any exception the artifact or the score function raises, unchanged,
-        after a `failed` ledger row has recorded the run.
+        Any exception the artifact or the score function raises, after a
+        `failed` ledger row has recorded the run. Its type and message are
+        unchanged; the row's run id is set on it as FAILED_RUN_ATTRIBUTE.
     """
     entry_id = entry["id"]
     impl = entry["signal"]["implementation"]
@@ -249,10 +253,17 @@ def run_eval(entry, adapter, block_registry, ledger,
     # running the artifact on it is.
     data = adapter.load_returns()
     data_hash = adapter.data_hash
-    # The hash of the values, so the same numbers typed differently are the
-    # same data. A custom adapter may not have one; the text hash still
-    # applies alone then.
-    data_values_hash = getattr(adapter, "data_values_hash", None)
+    # The hash of the data the artifact will receive, computed here from
+    # the object the adapter returned, not taken from the adapter: a file
+    # typed differently, with its columns swapped or an extra column, gives
+    # the artifact the same data and so the same hash, and an adapter
+    # cannot report a value of its own choosing for data this function can
+    # read. Only for a type it does not handle (it returns None) does the
+    # adapter's own attribute apply; with neither, the text hash applies
+    # alone.
+    data_values_hash = loaded_values_hash(data)
+    if data_values_hash is None:
+        data_values_hash = getattr(adapter, "data_values_hash", None)
 
     # ---- Step 4e: A successor may not re-measure its line's data ----
     # BACKLOG D-14. The checks above look only at the blocks the entry
@@ -282,8 +293,11 @@ def run_eval(entry, adapter, block_registry, ledger,
     #
     # BaseException, not Exception: an artifact that calls sys.exit() and a
     # run interrupted from the keyboard stop the run just as surely as one
-    # that raises. A process killed outright cannot write anything; `verify`
-    # warns on the spent block with no row that it leaves.
+    # that raises. A process killed outright cannot write anything. Each
+    # call also adds one to the run count on the entry's consumption record
+    # of a single-use block, so `verify` can warn when the block records more
+    # runs than the ledger holds rows for, even after a later run recorded
+    # one.
     failed_fields = dict(
         code_hash=expected_hash, data_hash=data_hash, universe=universe,
         blocks_touched=validation_blocks, registry_ref=entry_id,
@@ -293,7 +307,8 @@ def run_eval(entry, adapter, block_registry, ledger,
     spent_so_far = []
     try:
         for bid in validation_blocks:
-            block_registry.consume_block(bid, entry_id, seam_acknowledged)
+            block_registry.consume_block(bid, entry_id, seam_acknowledged,
+                                         count_run=True)
             spent_so_far.append(bid)
     except BaseException as exc:
         # A refusal on a later block, after an earlier one was marked
@@ -564,13 +579,25 @@ def _resolve_score_fn(score_fn, module, artifact_path, code_hash):
     return score_fn, {"source": "caller", "code_hash": None}
 
 
+# The attribute run_eval sets on an exception that stopped a run after its
+# blocks were spent, once the `failed` row is written: the row's run id. An
+# eval script reads it to say the run was recorded rather than refused.
+FAILED_RUN_ATTRIBUTE = "proofhouse_failed_run_id"
+
+
 def _record_failed_run(ledger, exc, fields):
     """Append a `failed` row for a run that raised after spending its blocks.
 
     The outcome is `failed: <ExceptionType>: <first line, at most 200
-    characters>`. If the row itself cannot be written, the caller still
-    raises the original exception; this only says on stderr that the record
-    is missing, since a silent gap is the thing the row exists to close.
+    characters>`. Once the row is written, one line on stderr says so, and
+    the row's run id is set on the exception as FAILED_RUN_ATTRIBUTE where
+    the exception accepts attributes. If the row itself cannot be written,
+    the caller still raises the original exception; this only says on
+    stderr that the record is missing, since a silent gap is the thing the
+    row exists to close.
+
+    Returns:
+        The failed row's run id, or None if it could not be written.
     """
     lines = str(exc).splitlines()
     first_line = lines[0][:200] if lines else ""
@@ -584,6 +611,19 @@ def _record_failed_run(ledger, exc, fields):
             "the failed run could not be written to the ledger ({}: {}). "
             "The record does not show this run.\n".format(
                 type(write_error).__name__, write_error))
+        return None
+    run_id = ledger.all_rows()[-1].get("run_id")
+    sys.stderr.write(
+        "proofhouse: this run failed after spending block(s) {}. It is "
+        "recorded as failed run {} and counted as one trial on universe "
+        "{}.\n".format(
+            ", ".join(str(b) for b in fields.get("blocks_touched") or [])
+            or "none", run_id, fields.get("universe")))
+    try:
+        setattr(exc, FAILED_RUN_ATTRIBUTE, run_id)
+    except (AttributeError, TypeError):
+        pass
+    return run_id
 
 
 def _refuse_second_eval(entry_id, validation_blocks, block_registry, ledger):

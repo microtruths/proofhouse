@@ -328,19 +328,56 @@ def blocks_acknowledge(block_id, entry_id, rationale):
     demotion is what makes single-use validation meaningless. The
     explanation attaches instead, and `promote` reads it back to you if
     you later try to spend the block as validation data.
+
+    Also the answer to `verify`'s warning about a validation block that
+    counts more runs by the entry than the ledger holds rows for. The note
+    records how many such runs it covers; the warning returns if more
+    appear.
     """
     root = _get_root()
     block_reg = _get_block_registry(root)
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        block_reg.acknowledge_consumption(block_id, entry_id, rationale, ts)
+        block_reg.acknowledge_consumption(
+            block_id, entry_id, rationale, ts,
+            unrecorded_runs=_unrecorded_runs(root, block_reg, block_id,
+                                             entry_id))
         click.echo("Acknowledged consumption of {} by {}".format(
             block_id, entry_id))
         click.echo("  {}".format(rationale))
     except (ValueError, KeyError) as e:
         click.echo("Error: {}".format(e), err=True)
         sys.exit(1)
+
+
+def _unrecorded_runs(root, block_reg, block_id, entry_id):
+    """Counted runs by the entry on the block that left no ledger row.
+
+    None when the block or the entry's consumption record carries no run
+    count, so the note is written as it was before runs were counted.
+    """
+    from proofhouse.core.ledger import block_ids_touched
+    from proofhouse.core.verify import _runner_could_write
+
+    try:
+        block = block_reg.get_block(block_id)
+    except KeyError:
+        return None
+    runs = None
+    for consumption in block.get("consumed_by") or []:
+        if consumption.get("entry_id") == entry_id:
+            value = consumption.get("runs")
+            if isinstance(value, int) and not isinstance(value, bool):
+                runs = value
+            break
+    if runs is None:
+        return None
+    rows = sum(1 for row in _ledger(root).all_rows()
+               if row.get("registry_ref") == entry_id
+               and _runner_could_write(row)
+               and block_id in block_ids_touched(row))
+    return max(0, runs - rows)
 
 
 @cli.command()
@@ -394,18 +431,37 @@ def explore(universe, blocks_touched, stats_scored, kind, outcome):
     click.echo("Logged {} run on universe '{}'. Trial count: {}".format(
         kind, universe, count
     ))
-    for note in _explore_block_notes(root, blocks_touched):
+    for note in _explore_block_notes(root, blocks_touched, kind):
         click.echo(note)
 
 
 _HELD_BACK_SEGMENTS = {"V": "validation", "R": "reserve"}
 
 
-def _explore_block_notes(root, blocks_touched):
+# What happens to a row `explore` logs under a kind other than the default,
+# for the note on a held-back block. Only `explore` rows are counted as
+# exploration trials and linked to later validation runs on the block.
+_OTHER_KIND_COUNTING = {
+    "maintenance": "It is not counted as a trial",
+    "eval": ("It is counted under the rule for eval rows, where rows with "
+             "the same commit and universe count once, not as an "
+             "exploration trial"),
+    "gate": ("It is counted under the rule for gate rows, where rows with "
+             "the same commit and universe count once, not as an "
+             "exploration trial"),
+}
+
+
+def _explore_block_notes(root, blocks_touched, kind="explore"):
     """One note per named block that is held back, or that does not exist.
 
     Shown, never refused: a run often names a block only to mark the span
     it covered. Values are split on commas, as some ledgers store them.
+
+    The note on a held-back block says what the record will do with the
+    row, which depends on its kind: only rows of the default kind,
+    `explore`, are linked to later validation runs by `verify` and
+    `report`.
     """
     from proofhouse.core.ledger import block_ids_touched
 
@@ -423,12 +479,24 @@ def _explore_block_notes(root, blocks_touched):
                 "with the name as given; `proofhouse blocks list` shows the "
                 "blocks there are.".format(block_id))
             continue
-        if segment in _HELD_BACK_SEGMENTS:
+        if segment not in _HELD_BACK_SEGMENTS:
+            continue
+        if kind == "explore":
             notes.append(
                 "note: {} is a {} block: this run is now on record as having "
                 "touched it. `verify` and `report` will say so for any later "
                 "validation run on it.".format(
                     block_id, _HELD_BACK_SEGMENTS[segment]))
+        else:
+            notes.append(
+                "note: {} is a {} block. This run was logged as kind {}, not "
+                "explore. {}, and `verify` and `report` will not link it to "
+                "later validation runs on the block. A run that read outcomes "
+                "should be logged with the default kind (leave out "
+                "--kind).".format(
+                    block_id, _HELD_BACK_SEGMENTS[segment], kind,
+                    _OTHER_KIND_COUNTING.get(
+                        kind, "It is not counted as an exploration trial")))
     return notes
 
 
@@ -581,7 +649,7 @@ def _registry(root):
                     block_registry=_get_block_registry(root))
 
 
-def _refuse_if_edited(registry, entry_id):
+def _refuse_if_edited(registry, entry_id, root=None):
     """Stop with one line if this entry, or one it descends from, was edited.
 
     A command that acts on an entry reads its words: the gate its
@@ -589,17 +657,32 @@ def _refuse_if_edited(registry, entry_id):
     edited by hand after registration no longer says what was registered,
     and an edited ancestor can change which line of descent the checks
     read. A missing entry is left to the caller, which has its own message.
+
+    With `root`, also a stored file edited and re-hashed after a fill, an
+    eval or a gate was recorded for it: the fill log and the ledger name
+    the version they were made against (core.versions).
     """
     from proofhouse.core.registry import EntryEdited
+    from proofhouse.core.versions import first_problem
 
     try:
         entry = registry.get_entry(entry_id)
+        checked = [entry]
         for ancestor_id in sorted(registry.ancestor_ids(entry)):
-            registry.get_entry(ancestor_id)
+            checked.append(registry.get_entry(ancestor_id))
     except KeyError:
         return
     except EntryEdited as exc:
         raise click.ClickException(str(exc))
+    if root is None:
+        return
+    fill_log = _fill_log(root)
+    rows = _ledger(root).all_rows()
+    for record in checked:
+        problem = first_problem(record, fill_log.for_entry(record["id"]),
+                                rows)
+        if problem:
+            raise click.ClickException(problem + " Nothing was recorded.")
 
 
 def _amendment_log(root):
@@ -682,7 +765,7 @@ def gate(entry_id, source_run, replay):
 
     root = _get_root()
     registry = _registry(root)
-    _refuse_if_edited(registry, entry_id)
+    _refuse_if_edited(registry, entry_id, root)
     try:
         entry = registry.get_entry(entry_id)
     except KeyError:
@@ -810,7 +893,7 @@ def screen(entry_ids, fdr_q, screen_stage, source_run_pairs):
 
     entries = []
     for entry_id in entry_ids:
-        _refuse_if_edited(registry, entry_id)
+        _refuse_if_edited(registry, entry_id, root)
         try:
             entries.append(registry.get_entry(entry_id))
         except KeyError:
@@ -904,7 +987,7 @@ def fill(entry_id, field):
 
     root = _get_root()
     registry = _registry(root)
-    _refuse_if_edited(registry, entry_id)
+    _refuse_if_edited(registry, entry_id, root)
     try:
         entry = registry.get_entry(entry_id)
     except KeyError:
@@ -931,6 +1014,9 @@ def fill(entry_id, field):
         entry_hash_before=_hash(before),
         entry_hash_after=_hash(filled),
         ledger_anchor=_last_run_id(_ledger(root)),
+        # The same time the filled entry carries, so composing the stored
+        # entry with this record reproduces entry_hash_after exactly.
+        ts_utc=filled[field]["value"]["filled_at"],
     )
 
     value = filled[field]["value"]
@@ -956,17 +1042,23 @@ def report(entry_id):
 
     The `registered :` line shows the date the tool stamped at registration,
     and the date the entry claims beside it when the two differ.
+
+    An entry that descends from others gets a lineage section: each entry in
+    the line, oldest first, with its latest verdict, and what each amendment
+    changed. Refused when the entry is not the version the verdict recorded.
     """
     from proofhouse.chain.hashing import content_hash
     from proofhouse.core.fill import compose_filled_entry
     from proofhouse.core.gate import GateError
     from proofhouse.core.gate_run import ProvenanceRefused
     from proofhouse.core.report import (ReportRefused, bind_verdict,
-                                        build_report, render_text)
+                                        build_report, lineage_section,
+                                        render_text)
+    from proofhouse.core.versions import entry_versions
 
     root = _get_root()
     registry = _registry(root)
-    _refuse_if_edited(registry, entry_id)
+    _refuse_if_edited(registry, entry_id, root)
     try:
         entry = registry.get_entry(entry_id)
     except KeyError:
@@ -988,6 +1080,10 @@ def report(entry_id):
             # So the memo lists failed runs by the entries this one descends
             # from, not only its own.
             ancestor_ids=sorted(registry.ancestor_ids(entry)),
+            # The versions the entry as it stands can be named by, computed
+            # from the stored file, so a gate row naming any other version
+            # (the file changed after the verdict) is refused.
+            entry_versions=entry_versions(entry, fills),
         )
     except (ReportRefused, ProvenanceRefused) as exc:
         raise click.ClickException(str(exc))
@@ -1011,6 +1107,13 @@ def report(entry_id):
         scored_results=results,
         ancestors=ancestors,
         provenance=provenance,
+        # A successor's memo says what it descends from: each ancestor's
+        # verdict and what each amendment changed. Amendment records are
+        # filed under the parent's id, so this entry's own history shows
+        # none of them.
+        lineage=lineage_section(entry, registry.list_entries(),
+                                _ledger(root).all_rows(),
+                                _amendment_log(root).all_rows()),
     )))
 
 
@@ -1024,9 +1127,14 @@ def verify(catalog):
     that re-measured data its own line of descent had already measured, on
     the same data (by text or by values) measured at stage 2 by unrelated
     entries, on a run that failed after spending its blocks, on a validation
-    block read with no row or note saying so, on a validation run on blocks
-    that explore runs logged first, and on two held-back blocks over the
-    same dates and source.
+    block read with no row or note saying so, on a validation block that
+    counts more runs by an entry than the ledger holds rows for, on a
+    validation run on blocks that explore runs logged first, and on two
+    held-back blocks over the same dates and source.
+
+    Errors on a stored entry edited and re-hashed after a fill, an eval or a
+    gate was recorded for it: it no longer composes to the version its
+    fills recorded, or a run row names a version it is not.
 
     Time checks read registered_utc (created_utc for records from before
     schema version 3). Warns on a holdout, on a retro-filed entry whose
@@ -1123,7 +1231,7 @@ def amend(entry_id, amended_file, rationale, impact):
     root = _get_root()
     amended = _read_yaml_mapping(amended_file)
     registry = _registry(root)
-    _refuse_if_edited(registry, entry_id)
+    _refuse_if_edited(registry, entry_id, root)
 
     try:
         registered, record = file_amendment(

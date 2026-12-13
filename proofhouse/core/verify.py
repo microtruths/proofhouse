@@ -30,7 +30,8 @@ from datetime import date, datetime, timedelta, timezone
 
 from proofhouse.core.amend import check_amendment_ordering
 from proofhouse.core.blocks import _SINGLE_USE_SEGMENTS
-from proofhouse.core.ledger import block_ids_touched, explored_before
+from proofhouse.core.ledger import (_VALID_KINDS, block_ids_touched,
+                                    explored_before)
 from proofhouse.core.lineage import is_measurement, same_data_rows
 from proofhouse.core.manifest import manifest_digest, result_digest
 from proofhouse.core.registry import registration_time
@@ -68,7 +69,8 @@ class Finding:
     Attributes:
         check: Which check produced it ('chain', 'schema', 'blocks',
             'runnable', 'temporal', 'ordering', 'references', 'manifests',
-            'scoring', 'lineage', 'data', 'ledger', 'exploration').
+            'scoring', 'lineage', 'data', 'ledger', 'exploration',
+            'versions').
         severity: 'error', 'warning', or 'unverifiable'. Only errors fail
             the verify; see UNVERIFIABLE above for why the third class is
             not one of the first two.
@@ -147,6 +149,7 @@ def verify_all(registry=None, ledger=None, amendment_log=None,
     _check_references(entries, by_id, ledger, amendment_log, fill_log,
                       citation_resolver, findings)
     _check_ordering(entries, ledger, amendment_log, fill_log, findings)
+    _check_entry_versions(entries, ledger, fill_log, findings)
     _check_manifests(by_id, ledger, manifests_dir, block_registry, findings)
     _check_remeasured(entries, ledger, findings)
     _check_failed_runs(ledger, block_registry, findings)
@@ -863,6 +866,13 @@ def _check_failed_runs(ledger, block_registry, findings):
                and no consumption note for the entry. Before failed runs
                were recorded, that is what a run that crashed after spending
                the block left behind.
+      blocks — a validation block whose consumption record counts more runs
+               by the entry (`runs`, added by each eval-runner call that
+               marked it spent) than the ledger holds rows by that entry
+               naming the block that the runner could have written. A
+               process killed outright after the block was marked spent
+               leaves this, even when a later run recorded a row. A
+               consumption record with no count is not checked.
     """
     if ledger is None:
         return
@@ -884,10 +894,15 @@ def _check_failed_runs(ledger, block_registry, findings):
     if block_registry is None:
         return
     recorded = set()
+    runner_rows = {}
     for row in rows:
         if row.get("kind") in _READ_RECORDING_KINDS:
             for block_id in block_ids_touched(row):
                 recorded.add((row.get("registry_ref"), block_id))
+        if _runner_could_write(row):
+            for block_id in set(block_ids_touched(row)):
+                key = (row.get("registry_ref"), block_id)
+                runner_rows[key] = runner_rows.get(key, 0) + 1
 
     for block in block_registry.list_blocks():
         if block.get("segment") not in _SINGLE_USE_SEGMENTS:
@@ -897,9 +912,14 @@ def _check_failed_runs(ledger, block_registry, findings):
                      for n in block.get("consumption_notes") or []}
         ack = block.get("promotion_acknowledgment") or {}
         explained |= set(ack.get("prior_consumption") or [])
+        notes = {n.get("entry_id"): n
+                 for n in block.get("consumption_notes") or []}
         for consumption in block.get("consumed_by") or []:
             entry_id = consumption.get("entry_id")
             if (entry_id, block_id) in recorded or entry_id in explained:
+                _check_run_count(block, consumption, notes.get(entry_id),
+                                 runner_rows.get((entry_id, block_id), 0),
+                                 findings)
                 continue
             findings.append(Finding(
                 "blocks", "warning", block_id,
@@ -913,6 +933,55 @@ def _check_failed_runs(ledger, block_registry, findings):
                 "acknowledge {} {} --rationale \"...\".".format(
                     block.get("segment"), entry_id, entry_id, block_id,
                     entry_id)))
+
+
+def _runner_could_write(row):
+    """Whether the eval runner could have written this row.
+
+    The runner writes a `failed` row, or a row of the kind its caller names
+    (eval, subperiod, or another ledger kind); it never writes a verdict's
+    fields. A gate or replay row written by `run_gate` carries a source run
+    or criterion outcomes and is not counted.
+    """
+    if not row.get("registry_ref"):
+        return False
+    if row.get("kind") not in _VALID_KINDS:
+        return False
+    return not (row.get("source_eval_run_id") or row.get("criteria"))
+
+
+def _check_run_count(block, consumption, note, rows, findings):
+    """Warn when a block counts more runs by an entry than rows recorded.
+
+    `rows` is the number of ledger rows by the entry naming the block that
+    the eval runner could have written. A consumption note filed by
+    `proofhouse blocks acknowledge` records how many runs it covers
+    (`unrecorded_runs`); the warning returns when more appear. A note with
+    no such count covers the record, as it did before runs were counted.
+    """
+    runs = consumption.get("runs")
+    if isinstance(runs, bool) or not isinstance(runs, int):
+        return
+    unrecorded = runs - rows
+    if unrecorded <= 0:
+        return
+    if note is not None:
+        covered = note.get("unrecorded_runs")
+        if covered is None or unrecorded <= covered:
+            return
+    entry_id = consumption.get("entry_id")
+    block_id = block.get("id", "?")
+    findings.append(Finding(
+        "blocks", "warning", block_id,
+        "{} run(s) by {} marked block {} spent and left no ledger row: the "
+        "block records {} run(s) by {}, and the ledger holds {} row(s) by {} "
+        "naming the block that the eval runner could have written. A run "
+        "whose process was killed outright after the block was marked spent "
+        "leaves this, and a later run that recorded a row does not clear "
+        "it. Say what happened: proofhouse blocks acknowledge {} {} "
+        "--rationale \"...\".".format(
+            unrecorded, entry_id, block_id, runs, entry_id, rows, entry_id,
+            block_id, entry_id)))
 
 
 def _check_explored_before_validation(ledger, findings):
@@ -1252,6 +1321,38 @@ def _check_ordering(entries, ledger, amendment_log, fill_log, findings):
             findings.append(Finding(
                 "ordering", "error", result.get("run_id", entry_id),
                 result.get("reason", "ordering violation")))
+
+
+def _check_entry_versions(entries, ledger, fill_log, findings):
+    """The stored entry is the version its fills and runs recorded.
+
+    An entry edited by hand and re-hashed, when it is last in the chain,
+    still verifies as a chain. What shows the edit is every record that
+    named the entry's version before it (see core.versions): its fills, and
+    its eval, subperiod, failed, gate and replay rows. Errors, because a
+    stored file that no longer says what the records were made against is
+    the thing every verdict rests on.
+
+    A gate row the ordering check already reported is not reported twice.
+    Records with no version field are not checked.
+    """
+    from proofhouse.core.versions import (changed_after_fill,
+                                          rows_naming_other_versions)
+
+    rows = ledger.all_rows() if ledger else []
+    already = {f.where for f in findings if f.check == "ordering"}
+    for entry in entries:
+        entry_id = entry.get("id", "?")
+        fills = fill_log.for_entry(entry_id) if fill_log else []
+        message = changed_after_fill(entry, fills)
+        if message:
+            findings.append(Finding("versions", "error", entry_id, message))
+        for run_id, row_message in rows_naming_other_versions(
+                entry, fills, rows):
+            if run_id in already:
+                continue
+            findings.append(Finding("versions", "error", run_id or entry_id,
+                                    row_message))
 
 
 def catalog_citation_resolver(catalog_path):

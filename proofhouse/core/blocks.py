@@ -90,6 +90,15 @@ def _dates_as_text(value):
     return value
 
 
+def _run_count(consumption):
+    """The `runs` on a consumption record, or 0 when it has none or it is
+    not a whole number."""
+    runs = consumption.get("runs")
+    if isinstance(runs, bool) or not isinstance(runs, int):
+        return 0
+    return runs
+
+
 def _unexplained_readers(block):
     """Entries that read this block with no consumption note covering them."""
     explained = {n.get("entry_id")
@@ -209,7 +218,8 @@ class BlockRegistry:
         """Return a list of all blocks (copies)."""
         return [copy.deepcopy(b) for b in self._blocks.values()]
 
-    def consume_block(self, block_id, entry_id, seam_acknowledged=False):
+    def consume_block(self, block_id, entry_id, seam_acknowledged=False,
+                      count_run=False):
         """Record that an entry has consumed (touched) a block.
 
         Enforces:
@@ -221,10 +231,20 @@ class BlockRegistry:
 
         Same-entry consumption is idempotent (not an error).
 
+        With count_run=True, which the eval runner passes, a single-use
+        block also counts the call: the entry's consumption record carries
+        `runs`, the number of runs that marked the block spent for that
+        entry. `verify` compares it with the ledger rows those runs wrote.
+        A record written before the count existed has no `runs` and starts
+        counting at the next counted run.
+
         Args:
             block_id: The block ID to consume.
             entry_id: The consuming entry's ID.
             seam_acknowledged: Whether the entry acknowledges the seam.
+            count_run: Add one to the entry's run count on a single-use
+                block. Off by default, so a caller marking a block spent by
+                itself leaves no count.
 
         Raises:
             KeyError: If block not found.
@@ -280,9 +300,15 @@ class BlockRegistry:
             # they passed had been ignored.
             for consumption in existing:
                 if consumption["entry_id"] == entry_id:
+                    changed = False
                     if seam_acknowledged and not consumption.get(
                             "seam_acknowledged"):
                         consumption["seam_acknowledged"] = True
+                        changed = True
+                    if count_run:
+                        consumption["runs"] = _run_count(consumption) + 1
+                        changed = True
+                    if changed:
                         self._save()
                     return
 
@@ -292,6 +318,8 @@ class BlockRegistry:
         }
         if seam_acknowledged:
             consumption_record["seam_acknowledged"] = True
+        if count_run and segment in _SINGLE_USE_SEGMENTS:
+            consumption_record["runs"] = 1
 
         block.setdefault("consumed_by", []).append(consumption_record)
         self._save()
@@ -448,7 +476,7 @@ class BlockRegistry:
             for n in notes))
 
     def acknowledge_consumption(self, block_id, entry_id, rationale,
-                                acknowledged_at):
+                                acknowledged_at, unrecorded_runs=None):
         """Record why a block carries consumption its segment does not imply.
 
         Segment R claims a block is untouched. When that turns out false, the
@@ -474,6 +502,10 @@ class BlockRegistry:
             acknowledged_at: RFC3339 UTC timestamp. Passed in rather than read
                 from a clock, matching complete_block — this module stays
                 clock-free.
+            unrecorded_runs: Optional. How many counted runs by the entry
+                on this block left no ledger row when the note was filed.
+                `verify` warns again only when more than that appear.
+                `proofhouse blocks acknowledge` fills it in from the ledger.
 
         Raises:
             KeyError: If block not found.
@@ -505,14 +537,19 @@ class BlockRegistry:
             if note.get("entry_id") == entry_id:
                 note["rationale"] = rationale.strip()
                 note["acknowledged_at"] = acknowledged_at
+                if unrecorded_runs is not None:
+                    note["unrecorded_runs"] = int(unrecorded_runs)
                 self._save()
                 return
 
-        notes.append({
+        note = {
             "entry_id": entry_id,
             "rationale": rationale.strip(),
             "acknowledged_at": acknowledged_at,
-        })
+        }
+        if unrecorded_runs is not None:
+            note["unrecorded_runs"] = int(unrecorded_runs)
+        notes.append(note)
         self._save()
 
     def unexplained_consumption(self, block_id):

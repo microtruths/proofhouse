@@ -23,7 +23,7 @@ from proofhouse.adapters.paired_scores import PairedScoresAdapter
 from proofhouse.core.blocks import BlockRegistry
 from proofhouse.core.ledger import Ledger
 from proofhouse.core.registry import Registry
-from proofhouse.eval.runner import run_eval
+from proofhouse.eval.runner import FAILED_RUN_ATTRIBUTE, run_eval
 
 ENTRY_ID = "H-2026-PROMPT"
 
@@ -90,12 +90,21 @@ def main():
             registry=registry,
         )
     except ValueError as exc:
-        # A refusal or a failure, printed rather than crashed on. A refusal
-        # before the block is spent records nothing. A run that fails after
-        # the block is spent is recorded as a failed run and counted as a
-        # trial. The message says what happened and what to do.
-        print("REFUSED: {}".format(exc))
-        return 1
+        # A refusal before anything was spent records nothing: REFUSED. A
+        # run that stopped after its block was spent is recorded as a
+        # failed run and counted as one trial, and the runner sets that
+        # run's id on the exception: FAILED. The message says what to do.
+        return _stopped(exc)
+    except SystemExit as exc:
+        # The artifact called sys.exit() after the block was spent. The
+        # runner recorded a failed run; say so instead of exiting quietly.
+        if getattr(exc, FAILED_RUN_ATTRIBUTE, None) is None:
+            raise
+        return _stopped(exc)
+    # Any other exception from your own artifact or score function keeps
+    # its traceback, since it is yours to read. If it came after the block
+    # was spent, the runner has already written a line to stderr naming the
+    # failed run it recorded.
 
     scored = result.scored
     meta = scored.metadata
@@ -115,6 +124,18 @@ def main():
     print("  manifest    : .proofhouse/manifests/{}.yaml".format(result.run_id))
     print("Next: proofhouse gate {}".format(ENTRY_ID))
     return 0
+
+
+def _stopped(exc):
+    """Print why the run stopped, and whether it was recorded. Returns 1."""
+    failed_run = getattr(exc, FAILED_RUN_ATTRIBUTE, None)
+    if failed_run is None:
+        print("REFUSED: {}".format(exc))
+    else:
+        print("FAILED: the run stopped after spending its block(s) and is "
+              "recorded as failed run {}, counted as one trial. {}: "
+              "{}".format(failed_run, type(exc).__name__, exc))
+    return 1
 
 
 if __name__ == "__main__":

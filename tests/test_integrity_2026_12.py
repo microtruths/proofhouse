@@ -954,21 +954,26 @@ class TestTheValuesHash:
         other = CSVAdapter(_csv(tmp_path, "b.csv", text))
         assert other.data_values_hash != base.data_values_hash
 
-    def test_more_digits_than_a_float_holds_are_kept(self, tmp_path):
-        """Decimal, never float: these differ beyond float precision."""
+    def test_digits_past_a_float_are_the_same_data(self, tmp_path):
+        """The hash is of the data the run reads. CSVAdapter reads a float,
+        so digits past what a float holds reach the artifact as the same
+        number, and are the same data."""
         from proofhouse.adapters.csv_adapter import CSVAdapter
-        a = CSVAdapter(_csv(tmp_path, "a.csv",
-                            "x\n0.1000000000000000000000000000001\n"))
-        b = CSVAdapter(_csv(tmp_path, "b.csv",
-                            "x\n0.1000000000000000000000000000002\n"))
-        assert a.data_values_hash != b.data_values_hash
+        a = CSVAdapter(_csv(tmp_path, "a.csv", BASE))
+        b = CSVAdapter(_csv(tmp_path, "b.csv", BASE.replace(
+            "0.274", "0.27400000000000000000000001")))
+        assert a.load_returns() == b.load_returns()
+        assert a.data_values_hash == b.data_values_hash
 
     def test_paired_scores_adapter_has_it_too(self):
-        from proofhouse.adapters.csv_adapter import CSVAdapter
+        """Of the items it loads, by the runner's one definition."""
         from proofhouse.adapters.paired_scores import PairedScoresAdapter
+        from proofhouse.adapters.values import loaded_values_hash
         path = _packaged_data_path("examples", "prompts", "test_scores.csv")
-        assert (PairedScoresAdapter(path).data_values_hash
-                == CSVAdapter(path).data_values_hash)
+        adapter = PairedScoresAdapter(path)
+        assert adapter.data_values_hash.startswith("sha256:")
+        assert adapter.data_values_hash == loaded_values_hash(
+            adapter.load_returns())
 
 
 def _trailing_zero_copy(source, dest):
@@ -1001,14 +1006,42 @@ class TestTheValuesHashIsRecordedAndCompared:
             CSVAdapter(proj.data_a).data_values_hash
 
     def test_a_custom_adapter_without_one_still_works(self, proj):
+        """The runner hashes the data it was given; the adapter needs no
+        attribute."""
+        from proofhouse.adapters.values import loaded_values_hash
         proj.register("H-A", ["V-1"])
+        data = [("2024-01-0{}".format(i), 0.001 * i) for i in range(1, 9)]
 
         class Plain:
             data_hash = "sha256:" + "1" * 64
 
             def load_returns(self):
-                return [("2024-01-0{}".format(i), 0.001 * i)
-                        for i in range(1, 9)]
+                return list(data)
+
+        run = _run(proj, "H-A", Plain())
+        assert proj.rows()[-1]["data_values_hash"] == \
+            loaded_values_hash(data)
+        assert run.manifest["data_values_hash"] == loaded_values_hash(data)
+        assert proj.cli("verify").exit_code == 0
+
+    def test_data_of_a_type_it_cannot_hash_records_none(self, proj):
+        """Data of a type the canonical form does not handle, from an
+        adapter with no attribute: no values hash, and the run works."""
+        proj.register("H-A", ["V-1"])
+
+        class Rows:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def __iter__(self):
+                return iter(self.rows)
+
+        class Plain:
+            data_hash = "sha256:" + "1" * 64
+
+            def load_returns(self):
+                return Rows([("2024-01-0{}".format(i), 0.001 * i)
+                             for i in range(1, 9)])
 
         run = _run(proj, "H-A", Plain())
         assert "data_values_hash" not in proj.rows()[-1]

@@ -340,16 +340,24 @@ class FillLog(_ChainedLog):
     _prefix = "F"
 
     def record(self, entry_id, field, rule, inputs, resolved,
-               entry_hash_before, entry_hash_after, ledger_anchor=None):
+               entry_hash_before, entry_hash_after, ledger_anchor=None,
+               ts_utc=None):
         """Record a fill.
 
         `ledger_anchor` is the run_id of the last ledger row at filling time,
         the same anchoring scheme amendments use, so fills and amendments sort
         into one order without depending on second-resolution timestamps.
+
+        `ts_utc` is the fill's time. Pass the `filled_at` the filled entry
+        carries, so that composing the entry with this record
+        (compose_filled_entry, which sets filled_at from ts_utc) gives
+        exactly the entry `entry_hash_after` was computed from. Omitted, the
+        current time is used, which can fall in the next second.
         """
         row = {
             "fill_id": "{}-{:04d}".format(self._prefix, self._next),
-            "ts_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "ts_utc": ts_utc or datetime.now(timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
             "entry_id": entry_id,
             "field": field,
             "fill_rule": rule,

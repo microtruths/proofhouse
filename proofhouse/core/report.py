@@ -68,7 +68,7 @@ class ReportRefused(Exception):
 
 
 def bind_verdict(entry, ledger, manifests_dir, block_registry=None,
-                 derived_inputs=None, ancestor_ids=None):
+                 derived_inputs=None, ancestor_ids=None, entry_versions=None):
     """Recover the RECORDED verdict, recompute it, and refuse on disagreement.
 
     `report` used to ignore the gate row entirely and re-derive a verdict
@@ -91,6 +91,14 @@ def bind_verdict(entry, ledger, manifests_dir, block_registry=None,
         block_registry: Optional, for the E2 anti-circularity re-check.
         derived_inputs: Optional null-distribution values for derived
             thresholds.
+        ancestor_ids: Optional ids of the entries this one descends from,
+            so failed runs by them are listed too.
+        entry_versions: Optional. Every hash the entry as it stands can be
+            named by: its stored hash and its hash composed with each prefix
+            of its fills (core.versions.entry_versions). When omitted, only
+            `entry`'s own hash. A gate row that records an `entry_hash`
+            outside these is refused: the entry was changed after the
+            verdict was recorded.
 
     Returns:
         (verdict, scored_results, provenance) where provenance carries
@@ -98,11 +106,13 @@ def bind_verdict(entry, ledger, manifests_dir, block_registry=None,
         binding) or 'unrecorded' (no gate row at all) — plus what was read.
 
     Raises:
-        ReportRefused: The record and the recomputation disagree, or there is
-            no result to report on at all.
+        ReportRefused: The record and the recomputation disagree, the entry
+            is not the version the gate row recorded, or there is no result
+            to report on at all.
     """
     entry_id = entry.get("id")
     row = _latest_gate_row(ledger, entry_id)
+    _refuse_other_entry_version(entry, row, entry_versions)
 
     if row is not None and row.get("source_eval_run_id") and row.get("criteria"):
         return _bound(entry, row, ledger, manifests_dir, block_registry,
@@ -154,6 +164,140 @@ def bind_verdict(entry, ledger, manifests_dir, block_registry=None,
         "result_hash": None,
         "note": note,
     }
+
+
+def _refuse_other_entry_version(entry, row, entry_versions=None):
+    """Refuse when the gate row names a version the entry is not now.
+
+    A row with no `entry_hash` was written before gate rows carried one and
+    is not checked.
+    """
+    if row is None:
+        return
+    recorded = row.get("entry_hash")
+    if not recorded:
+        return
+    versions = list(entry_versions or [entry.get("hash")])
+    if recorded in versions:
+        return
+    raise ReportRefused(
+        "REFUSED: gate row {} was rendered against entry {} as version {}, "
+        "and the entry as it stands is version {}. The stored file was "
+        "changed after the verdict was recorded, so a memo now would print "
+        "words the verdict was not rendered against. Restore the stored "
+        "file from version control, and make any change to an entry with "
+        "`proofhouse amend`.".format(
+            row.get("run_id"), entry.get("id"), recorded,
+            " or ".join(v for v in versions if v) or "(no hash)"))
+
+
+def lineage_section(entry, entries, ledger_rows, amendment_records):
+    """The line of descent a successor's memo shows, oldest first.
+
+    Args:
+        entry: This entry.
+        entries: Every registered entry, in chain order (registration
+            order); only this entry's ancestors are read from it.
+        ledger_rows: All ledger rows, for each ancestor's verdict.
+        amendment_records: All amendment records. A record is filed under
+            the parent's id and names the successor by `entry_hash_after`.
+
+    Returns:
+        None when the entry names no parent, so such a memo reads as before.
+        Otherwise a list, oldest first, of
+        {'id', 'this': bool, 'verdict', 'gate_run_id', 'steps'}, where
+        'steps' lists, for each parent named in depends_on,
+        {'parent', 'amendment_id', 'changes': [(field, before, after)]};
+        amendment_id is None when no amendment record names this entry.
+    """
+    if not entry.get("depends_on"):
+        return None
+    by_id = {e.get("id"): e for e in entries}
+    line = set()
+    pending = list(entry.get("depends_on") or [])
+    while pending:
+        parent = pending.pop()
+        if parent in line:
+            continue
+        line.add(parent)
+        pending.extend((by_id.get(parent) or {}).get("depends_on") or [])
+    ordered = [e for e in entries if e.get("id") in line]
+    known = {e.get("id") for e in ordered}
+    # An ancestor missing from the registry is listed with what is known.
+    ordered += [{"id": a} for a in sorted(line - known)]
+    ordered.append(entry)
+
+    out = []
+    for item in ordered:
+        item_id = item.get("id")
+        decisions = [r for r in ledger_rows or []
+                     if r.get("kind") == "gate"
+                     and r.get("registry_ref") == item_id]
+        last = decisions[-1] if decisions else None
+        steps = []
+        for parent in item.get("depends_on") or []:
+            record = None
+            for candidate in amendment_records or []:
+                if (candidate.get("entry_id") == parent
+                        and item.get("hash")
+                        and candidate.get("entry_hash_after")
+                        == item.get("hash")):
+                    record = candidate
+            steps.append({
+                "parent": parent,
+                "amendment_id": record.get("amendment_id") if record else None,
+                "changes": [(c.get("field"), c.get("before"), c.get("after"))
+                            for c in (record or {}).get("diff") or []],
+            })
+        out.append({
+            "id": item_id,
+            "this": item is entry,
+            "verdict": ((last.get("outcome") or "").upper() or None)
+            if last else None,
+            "gate_run_id": last.get("run_id") if last else None,
+            "steps": steps,
+        })
+    return out
+
+
+def _short(value, width=40):
+    """A value for one line of the lineage section, cut to `width`."""
+    text = repr(value)
+    if len(text) > width:
+        text = text[:width - 3] + "..."
+    return text
+
+
+def _render_lineage(lineage):
+    """The lines of the lineage section."""
+    lines = ["\n--- Lineage ---",
+             "This entry descends from {} earlier entr{}. Oldest first, each "
+             "with its latest decision-grade verdict:".format(
+                 len(lineage) - 1, "y" if len(lineage) == 2 else "ies")]
+    for item in lineage:
+        if item["this"]:
+            verdict = "this memo"
+        elif item["verdict"]:
+            verdict = "{} (gate run {})".format(item["verdict"],
+                                                item["gate_run_id"])
+        else:
+            verdict = "no verdict recorded"
+        lines.append("  {}  {}".format(item["id"], verdict))
+        for step in item["steps"]:
+            if step["amendment_id"] is None:
+                lines.append("      from {}: registered with depends_on, no "
+                             "amendment record".format(step["parent"]))
+                continue
+            changes = step["changes"]
+            shown = ["{}: {} -> {}".format(field, _short(before),
+                                           _short(after))
+                     for field, before, after in changes[:6]]
+            if len(changes) > 6:
+                shown.append("and {} more".format(len(changes) - 6))
+            lines.append("      from {}: amendment {} changed {}".format(
+                step["parent"], step["amendment_id"],
+                "; ".join(shown) or "nothing recorded"))
+    return lines
 
 
 def _latest_gate_row(ledger, entry_id):
@@ -424,7 +568,7 @@ def _criteria_for_display(entry, verdict):
 
 def build_report(entry, verdict, ledger=None, amendments=None, fills=None,
                  errata=None, scored_results=None, ancestors=None,
-                 provenance=None):
+                 provenance=None, lineage=None):
     """Assemble the report structure. No rendering, no I/O.
 
     Args:
@@ -448,6 +592,9 @@ def build_report(entry, verdict, ledger=None, amendments=None, fills=None,
             the verdict itself, which is reported as UNVERIFIABLE rather
             than left blank — a memo that does not say where its verdict
             came from reads as though it came from the record.
+        lineage: Optional, from lineage_section: the line of descent with
+            each ancestor's verdict and what each amendment changed. A
+            memo without it has no lineage section.
 
     Returns:
         Dict with every committed content element.
@@ -482,6 +629,7 @@ def build_report(entry, verdict, ledger=None, amendments=None, fills=None,
                 "results handed to build_report."),
         },
         "entry_id": entry.get("id"),
+        "lineage": lineage,
         # created_utc is what the entry claims; registered_utc is when the
         # tool stamped it into the registry. An entry from before schema
         # version 3 has only the first.
@@ -808,6 +956,10 @@ def render_text(report):
             "validation. What was read is in those rows' outcome "
             "text.".format(", ".join(explored["runs"]),
                            ", ".join(explored["blocks"])))
+
+    if report.get("lineage"):
+        for line in _render_lineage(report["lineage"]):
+            add(line)
 
     add("\n--- Gate ---")
     add("combination: {}".format(report["combination"]))

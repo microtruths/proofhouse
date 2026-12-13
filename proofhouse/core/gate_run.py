@@ -39,6 +39,7 @@ missing.
 
 import os
 
+from proofhouse.chain.chain import check_record_hash
 from proofhouse.core import lineage
 from proofhouse.core.amend import check_rerun_lock
 from proofhouse.core.gate import compute_foreclosure, evaluate_gate
@@ -352,6 +353,17 @@ def _refuse_other_entry_version(entry, eval_row, registered_entry_hash=None):
     recorded = eval_row.get("entry_hash")
     if not recorded:
         return
+    # The hash the entry carries is only worth comparing if it is the hash
+    # of the entry's content. A caller could otherwise offer edited words
+    # under the hash of the honest entry.
+    ok, carried, computed = check_record_hash(entry)
+    if carried and not ok:
+        raise ProvenanceRefused(
+            "The entry offered to the gate for {} does not match its own "
+            "hash: it carries {} and its content hashes to {}. No verdict "
+            "was rendered or recorded. Offer the entry as the registry "
+            "returns it, or composed with its fills and hashed with "
+            "content_hash.".format(entry.get("id"), carried, computed))
     accepted = [h for h in (entry.get("hash"), registered_entry_hash) if h]
     if recorded in accepted:
         return
